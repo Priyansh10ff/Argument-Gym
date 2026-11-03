@@ -1,15 +1,18 @@
-import React from 'react';
+import React, { useState } from 'react';
 import styles from './Profile.module.css';
 import { useAuth } from '../lib/auth';
-import { useQuery } from 'convex/react';
+import { useQuery, useMutation } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 
 export default function Profile({ onBack }) {
   const auth = useAuth();
   
   const currentUser = auth.user;
-  const userStats = useQuery(api.users.getUserStats, currentUser?._id ? { userId: currentUser._id } : "skip");
-  const weaknessProfile = useQuery(api.weaknessProfiles.get, currentUser?._id ? { userId: currentUser._id } : "skip");
+  const userStats = useQuery(api.users.getUserStats, currentUser ? {} : "skip");
+  const weaknessProfile = useQuery(api.weaknessProfiles.mine, currentUser ? {} : "skip");
+  const setDebatePublic = useMutation(api.users.setDebatePublic);
+  const [copiedId, setCopiedId] = useState(null);
+  const [shareError, setShareError] = useState('');
 
   // If auth is still initializing, show loading
   if (auth.loading) {
@@ -64,9 +67,17 @@ export default function Profile({ onBack }) {
   const commonW = wp ? parseJSON(wp.commonWeaknesses, []) : [];
   const fallacyH = wp ? parseJSON(wp.fallacyHits, {}) : {};
 
-  const handleCopyReplay = (id) => {
-    const url = `${window.location.origin}/?replay=${id}`;
-    navigator.clipboard.writeText(url).then(() => alert('Replay link copied!'));
+  // Sharing makes the replay public, then copies the link.
+  const handleCopyReplay = async (id) => {
+    setShareError('');
+    try {
+      await setDebatePublic({ debateId: id, isPublic: true });
+      await navigator.clipboard.writeText(`${window.location.origin}/?replay=${id}`);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 2000);
+    } catch (_) {
+      setShareError('Could not copy the link.');
+    }
   };
 
   return (
@@ -80,7 +91,7 @@ export default function Profile({ onBack }) {
             <div className={styles.headerInfo}>
                <h1 className={styles.name}>{currentUser.name || 'Anonymous'}</h1>
                <span className={auth.isGuest ? styles.badgeGuest : styles.badgeGoogle}>
-                  {auth.isGuest ? 'GUEST ACCOUNT' : 'GOOGLE LINKED'}
+                  {auth.isGuest ? 'GUEST SESSION' : 'GOOGLE LINKED'}
                </span>
             </div>
          </div>
@@ -107,7 +118,7 @@ export default function Profile({ onBack }) {
                   </div>
                   <div className={styles.statBox}>
                      <span className={styles.statLabel}>RANK</span>
-                     <span className={styles.statVal}>#{rank || '-'}</span>
+                     <span className={styles.statVal}>{rank ? `#${rank}` : '—'}</span>
                   </div>
                   <div className={styles.statBox}>
                      <span className={styles.statLabel}>RECORD</span>
@@ -185,6 +196,7 @@ export default function Profile({ onBack }) {
             {/* History Card */}
             <div className={`${styles.card} ${styles.fullWidth}`}>
                <h2 className={styles.cardTitle}>RECENT MATCHES</h2>
+               {shareError && <p className={styles.emptyText}>{shareError}</p>}
                {history && history.length > 0 ? (
                  <div className={styles.historyList}>
                    {history.map(match => (
@@ -194,7 +206,7 @@ export default function Profile({ onBack }) {
                          <span className={styles.historyTopic}>{match.topic}</span>
                        </div>
                        <div className={styles.historyRight}>
-                         <button className={styles.copyLinkBtn} onClick={() => handleCopyReplay(match._id)}>🔗 Share</button>
+                         <button className={styles.copyLinkBtn} onClick={() => handleCopyReplay(match._id)}>{copiedId === match._id ? '✓ Copied' : match.isPublic ? '🔗 Copy link' : '🔗 Share'}</button>
                          <span className={styles.historyMode}>{match.mode}</span>
                          <span className={match.eloDelta >= 0 ? styles.deltaPos : styles.deltaNeg}>
                            {match.eloDelta > 0 ? '+' : ''}{match.eloDelta}
@@ -213,7 +225,7 @@ export default function Profile({ onBack }) {
          <div className={styles.actions}>
             {auth.isGuest ? (
               <div className={styles.upgradeBox}>
-                <p className={styles.upgradeText}>You are playing as a Guest. Sign in with Google to save your ELO and profile permanently.</p>
+                <p className={styles.upgradeText}>Guest sessions live in this browser. Sign in with Google to keep your rating and history across devices and appear on the leaderboard.</p>
                 <button className={styles.googleBtn} onClick={auth.signInWithGoogle}>
                   Sign in with Google
                 </button>

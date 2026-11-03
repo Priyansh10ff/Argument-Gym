@@ -1,188 +1,102 @@
 import { httpRouter } from "convex/server";
 import { auth } from "./auth";
 import { httpAction } from "./_generated/server";
-import OpenAI from "openai";
-import { buildSystemPrompt, resolveModel } from "./prompts";
+import { internal } from "./_generated/api";
+import { buildSystemPrompt, SALES_PERSONAS } from "./prompts";
+import { streamText, sanitizeText, sanitizeMessages, oneOf, parseArgueOutput } from "./llmClient";
 
 const http = httpRouter();
-
-// ─── Auth routes ────────────────────────────────────────────────────────────
 auth.addHttpRoutes(http);
 
-// ─── Streaming argue endpoint ───────────────────────────────────────────────
+const ALLOWED_ORIGIN = process.env.SITE_URL || "*";
+const cors = {
+  "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  Vary: "Origin",
+};
+
+// ─── Streaming argue endpoint (signed-in users only) ────────────────────────
 http.route({
   path: "/api/stream/argue",
   method: "POST",
-  handler: httpAction(async (_ctx, request) => {
-    const body = await request.json();
+  handler: httpAction(async (ctx, request) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) return new Response("Unauthorized", { status: 401, headers: cors });
+    const userId = identity.subject.split("|")[0] as any;
 
-    const MODELS: Record<string, string> = {
-      auto: "deepseek/deepseek-v4-flash",
-      claude: "anthropic/claude-sonnet-4",
-      gpt4: "openai/gpt-4o",
-      gemini: "google/gemini-2.5-flash",
-      llama: "meta-llama/llama-3.1-70b-instruct",
-    };
-
-    const modelId = MODELS[body.model || "auto"] || MODELS.auto;
-
-    const client = new OpenAI({
-      baseURL:
-        process.env.PRIMARY_LLM_BASE_URL || "https://openrouter.ai/api/v1",
-      apiKey: process.env.PRIMARY_LLM_API_KEY,
-    });
-
-    function sanitize(val: string, maxLen = 3000): string {
-      if (typeof val !== "string") return "";
-      return val
-        .replace(/\|\|\|[A-Z_]+\|\|\|/g, "")
-        .replace(/<[^>]{0,200}>/g, "")
-        .slice(0, maxLen)
-        .trim();
+    let body: any;
+    try {
+      body = await request.json();
+    } catch {
+      return new Response("Bad JSON", { status: 400, headers: cors });
     }
 
+    const mode = oneOf(body.mode, ["standard", "courtroom", "sales"] as const, "standard");
+    const claims: string[] = Array.isArray(body.claims)
+      ? body.claims.filter((c: unknown) => typeof c === "string").slice(0, 5).map((c: string) => sanitizeText(c, 300))
+      : [];
+    const weaknessProfile = await ctx.runQuery(internal.weaknessProfiles.getForUser, { userId });
+
     const sys = buildSystemPrompt({
-      mode: body.mode || "standard",
-      persona: body.persona || "skeptical_cfo",
-      scenario: sanitize(body.scenario || ""),
-      weaknessProfile: body.weaknessProfile || null,
-      topic: sanitize(body.topic, 200),
-      stance: body.stance || "for",
-      difficulty: body.difficulty || "rigorous",
-      claims: (body.claims || []).map((c: string) => sanitize(c, 300)),
+      mode,
+      persona: typeof body.persona === "string" && body.persona in SALES_PERSONAS ? body.persona : "skeptical_cfo",
+      scenario: sanitizeText(body.scenario ?? "", 3000),
+      weaknessProfile,
+      topic: sanitizeText(body.topic, 200),
+      stance: oneOf(body.stance, ["for", "against"] as const, "for"),
+      difficulty: oneOf(body.difficulty, ["casual", "rigorous", "brutal"] as const, "rigorous"),
+      claims,
     });
+    const messages = sanitizeMessages(body.messages);
+    if (messages.length === 0) return new Response("No messages", { status: 400, headers: cors });
 
-    const messages = (body.messages || []).map(
-      (m: { role: string; content: string }) => ({
-        role: m.role as "user" | "assistant",
-        content: m.content,
-      })
-    );
-
-    const stream = await client.chat.completions.create({
-      model: modelId,
-      max_tokens: 800,
-      stream: true,
-      messages: [{ role: "system" as const, content: sys }, ...messages],
-    });
+    let stream: Awaited<ReturnType<typeof streamText>>;
+    try {
+      stream = await streamText(sys, messages, 900, body.model);
+    } catch (e: any) {
+      const msg = String(e?.message || e);
+      const status = /429/.test(msg) ? 429 : /401/.test(msg) ? 502 : 502;
+      return new Response(JSON.stringify({ error: msg.slice(0, 200) }), {
+        status,
+        headers: { ...cors, "Content-Type": "application/json" },
+      });
+    }
 
     const encoder = new TextEncoder();
-    let fullText = "";
-
-    const readableStream = new ReadableStream({
+    const readable = new ReadableStream({
       async start(controller) {
+        const send = (obj: unknown) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
+        let fullText = "";
         try {
           for await (const chunk of stream) {
             const token = chunk.choices[0]?.delta?.content || "";
             if (token) {
               fullText += token;
-              controller.enqueue(
-                encoder.encode(`data: ${JSON.stringify({ token })}\n\n`)
-              );
+              send({ token });
             }
           }
-
-          // Strip DeepSeek thinking tags before parsing
-          const cleanText = fullText.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-
-          // Parse structured data from the full response
-          const scoreMatch = cleanText.match(
-            /\|\|\|SCORES\|\|\|([\s\S]*?)\|\|\|END\|\|\|/
-          );
-          const claimHitsMatch = cleanText.match(
-            /\|\|\|CLAIM_HITS\|\|\|([\s\S]*?)\|\|\|END\|\|\|/
-          );
-          const judgeMatch = cleanText.match(
-            /\|\|\|JUDGE\|\|\|([\s\S]*?)\|\|\|END\|\|\|/
-          );
-
-          let argumentText = cleanText
-            .replace(/\|\|\|SCORES\|\|\|[\s\S]*?\|\|\|END\|\|\|/g, "")
-            .replace(/\|\|\|CLAIM_HITS\|\|\|[\s\S]*?\|\|\|END\|\|\|/g, "")
-            .replace(/\|\|\|JUDGE\|\|\|[\s\S]*?\|\|\|END\|\|\|/g, "")
-            .trim();
-
-          if (body.mode === "courtroom") {
-            argumentText = argumentText
-              .replace(/^COUNSEL:\s*/i, "")
-              .trim();
-          }
-
-          let scores = {
-            logic: 7,
-            evidence: 6,
-            originality: 7,
-            roundFeedback: "",
-          };
-          let claimHits = [false, false, false];
-          let judgeRuling = null;
-
-          if (scoreMatch) {
-            try {
-              scores = JSON.parse(scoreMatch[1]);
-            } catch (_) {}
-          }
-          if (claimHitsMatch) {
-            try {
-              claimHits = JSON.parse(claimHitsMatch[1]);
-            } catch (_) {}
-          }
-          if (judgeMatch) {
-            try {
-              judgeRuling = JSON.parse(judgeMatch[1]);
-            } catch (_) {}
-          }
-
-          // Send final structured data
-          controller.enqueue(
-            encoder.encode(
-              `data: ${JSON.stringify({
-                done: true,
-                argument: argumentText,
-                scores,
-                claimHits,
-                judgeRuling,
-              })}\n\n`
-            )
-          );
-          controller.close();
+          const out = parseArgueOutput(fullText, mode, claims.length);
+          send({ done: true, ...out });
         } catch (error: any) {
-          controller.enqueue(
-            encoder.encode(
-              `data: ${JSON.stringify({ error: error.message })}\n\n`
-            )
-          );
+          send({ error: String(error?.message || error).slice(0, 200) });
+        } finally {
           controller.close();
         }
       },
     });
 
-    return new Response(readableStream, {
+    return new Response(readable, {
       status: 200,
-      headers: {
-        "Content-Type": "text/event-stream",
-        "Cache-Control": "no-cache",
-        Connection: "keep-alive",
-        "Access-Control-Allow-Origin": "*",
-      },
+      headers: { ...cors, "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
     });
   }),
 });
 
-// ─── CORS preflight for streaming ───────────────────────────────────────────
 http.route({
   path: "/api/stream/argue",
   method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type, Authorization",
-      },
-    });
-  }),
+  handler: httpAction(async () => new Response(null, { status: 204, headers: cors })),
 });
 
 export default http;

@@ -1,196 +1,246 @@
-import { query, mutation } from "./_generated/server";
+import { query, mutation, internalMutation, QueryCtx, MutationCtx } from "./_generated/server";
 import { v } from "convex/values";
-import { Id } from "./_generated/dataModel";
+import { Id, Doc } from "./_generated/dataModel";
+import { getAuthUserId } from "@convex-dev/auth/server";
+import { todayIST } from "./dates";
 
-// ─── Get or Create User ────────────────────────────────────────────────────────
+// ─── Helpers ────────────────────────────────────────────────────────────────
+export async function requireUser(ctx: QueryCtx | MutationCtx): Promise<Doc<"users">> {
+  const userId = await getAuthUserId(ctx);
+  if (!userId) throw new Error("Not signed in");
+  const user = await ctx.db.get(userId);
+  if (!user) throw new Error("User not found");
+  return user;
+}
 
-export const getOrCreateUser = mutation({
-  args: {
-    guestId: v.optional(v.string()),
-    name: v.optional(v.string()),
-    tokenIdentifier: v.optional(v.string()),
-    email: v.optional(v.string()),
-    image: v.optional(v.string()),
-  },
-  handler: async (ctx, args) => {
-    // Google-authenticated user
-    if (args.tokenIdentifier) {
-      const existing = await ctx.db
-        .query("users")
-        .withIndex("by_tokenIdentifier", (q) =>
-          q.eq("tokenIdentifier", args.tokenIdentifier!)
-        )
-        .unique();
-      if (existing) {
-        // Update name/email if changed
-        if (args.name || args.email) {
-          await ctx.db.patch(existing._id, {
-            ...(args.name ? { name: args.name } : {}),
-            ...(args.email ? { email: args.email } : {}),
-            ...(args.image ? { image: args.image } : {}),
-          });
-        }
-        return existing;
-      }
-      const id = await ctx.db.insert("users", {
-        name: args.name || "Anonymous",
-        email: args.email,
-        image: args.image,
-        authType: "google",
-        tokenIdentifier: args.tokenIdentifier,
-        elo: 1200,
-        wins: 0,
-        losses: 0,
-        draws: 0,
-        streak: 0,
-        bestStreak: 0,
-        totalDebates: 0,
-        achievements: [],
-      });
-      return await ctx.db.get(id);
-    }
+export function publicUser(u: Doc<"users">) {
+  return {
+    _id: u._id,
+    name: u.name || "Anonymous",
+    image: u.image ?? null,
+    isAnonymous: u.isAnonymous ?? false,
+    elo: u.elo,
+    wins: u.wins,
+    losses: u.losses,
+    draws: u.draws,
+    streak: u.streak,
+    bestStreak: u.bestStreak,
+    totalDebates: u.totalDebates,
+    achievements: u.achievements ?? [],
+  };
+}
 
-    // Guest user
-    if (args.guestId) {
-      const existing = await ctx.db
-        .query("users")
-        .withIndex("by_guestId", (q) => q.eq("guestId", args.guestId!))
-        .unique();
-      if (existing) {
-        if (args.name && args.name !== existing.name) {
-          await ctx.db.patch(existing._id, { name: args.name });
-        }
-        return existing;
-      }
-      const id = await ctx.db.insert("users", {
-        name: args.name || "Anonymous",
-        authType: "guest",
-        guestId: args.guestId,
-        elo: 1200,
-        wins: 0,
-        losses: 0,
-        draws: 0,
-        streak: 0,
-        bestStreak: 0,
-        totalDebates: 0,
-        achievements: [],
-      });
-      return await ctx.db.get(id);
-    }
-
-    throw new Error("Either guestId or tokenIdentifier is required");
+// ─── Current user ───────────────────────────────────────────────────────────
+export const me = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+    const user = await ctx.db.get(userId);
+    if (!user) return null;
+    return { ...publicUser(user), email: user.email ?? null };
   },
 });
 
-export const getUserByGuestId = query({
-  args: { guestId: v.string() },
+export const setName = mutation({
+  args: { name: v.string() },
   handler: async (ctx, args) => {
-    return await ctx.db
+    const user = await requireUser(ctx);
+    const name = args.name.trim().slice(0, 24);
+    if (!name) return;
+    await ctx.db.patch(user._id, { name });
+  },
+});
+
+// ─── Anonymous → Google merge ───────────────────────────────────────────────
+// 1. While still anonymous, the client asks for a merge token.
+// 2. Client signs in with Google (new session).
+// 3. Client calls claimMerge with the token; stats move to the Google user.
+export const createMergeToken = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const user = await requireUser(ctx);
+    if (!user.isAnonymous) return null;
+    const token = crypto.randomUUID();
+    await ctx.db.patch(user._id, { mergeToken: token });
+    return token;
+  },
+});
+
+export const claimMerge = mutation({
+  args: { token: v.string() },
+  handler: async (ctx, args) => {
+    const target = await requireUser(ctx);
+    if (target.isAnonymous) throw new Error("Sign in with Google first");
+
+    const source = await ctx.db
       .query("users")
-      .withIndex("by_guestId", (q) => q.eq("guestId", args.guestId))
+      .withIndex("by_mergeToken", (q) => q.eq("mergeToken", args.token))
       .unique();
+    if (!source || source._id === target._id) return false;
+
+    // If the Google account is brand new, take the anonymous stats wholesale.
+    const fresh = target.totalDebates === 0;
+    await ctx.db.patch(target._id, {
+      elo: fresh ? source.elo : Math.max(target.elo, source.elo),
+      wins: target.wins + source.wins,
+      losses: target.losses + source.losses,
+      draws: target.draws + source.draws,
+      streak: fresh ? source.streak : target.streak,
+      bestStreak: Math.max(target.bestStreak, source.bestStreak),
+      totalDebates: target.totalDebates + source.totalDebates,
+      achievements: [...new Set([...(target.achievements ?? []), ...(source.achievements ?? [])])],
+      name: target.name && target.name !== "Anonymous" ? target.name : source.name,
+    });
+
+    const debates = await ctx.db
+      .query("debates")
+      .withIndex("by_userId", (q) => q.eq("userId", source._id))
+      .collect();
+    for (const d of debates) await ctx.db.patch(d._id, { userId: target._id });
+
+    const sourceWp = await ctx.db
+      .query("weaknessProfiles")
+      .withIndex("by_userId", (q) => q.eq("userId", source._id))
+      .unique();
+    if (sourceWp) {
+      const targetWp = await ctx.db
+        .query("weaknessProfiles")
+        .withIndex("by_userId", (q) => q.eq("userId", target._id))
+        .unique();
+      if (!targetWp) await ctx.db.patch(sourceWp._id, { userId: target._id });
+      else await ctx.db.delete(sourceWp._id);
+    }
+
+    // Remove the anonymous user's auth rows and the user itself.
+    const accounts = await ctx.db
+      .query("authAccounts")
+      .withIndex("userIdAndProvider", (q) => q.eq("userId", source._id))
+      .collect();
+    for (const a of accounts) await ctx.db.delete(a._id);
+    const sessions = await ctx.db
+      .query("authSessions")
+      .withIndex("userId", (q) => q.eq("userId", source._id))
+      .collect();
+    for (const s of sessions) await ctx.db.delete(s._id);
+    await ctx.db.delete(source._id);
+    return true;
   },
 });
 
-// ─── Get User Stats ─────────────────────────────────────────────────────────
+// ─── Stats / profile page ───────────────────────────────────────────────────
 export const getUserStats = query({
-  args: { userId: v.id("users") },
-  handler: async (ctx, args) => {
-    const user = await ctx.db.get(args.userId);
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+    const user = await ctx.db.get(userId);
     if (!user) return null;
 
     const history = await ctx.db
       .query("debates")
-      .withIndex("by_userId", (q) => q.eq("userId", args.userId))
+      .withIndex("by_userId", (q) => q.eq("userId", userId))
       .order("desc")
       .take(20);
 
-    // Calculate rank - count users with higher ELO
-    const betterUsers = await ctx.db
+    // Rank among non-anonymous users. Bounded: we only count up to 1000 above.
+    const better = await ctx.db
       .query("users")
       .withIndex("by_elo", (q) => q.gt("elo", user.elo))
-      .collect();
-    const rank = betterUsers.length + 1;
+      .take(1000);
+    const rank = better.filter((u) => !u.isAnonymous).length + 1;
 
-    return { ...user, history, rank };
+    return {
+      ...publicUser(user),
+      email: user.email ?? null,
+      history: history.map((d) => ({
+        _id: d._id,
+        date: d.date,
+        topic: d.topic,
+        mode: d.mode,
+        verdict: d.verdict,
+        eloDelta: d.eloDelta,
+        isPublic: d.isPublic ?? false,
+      })),
+      rank: user.isAnonymous ? null : rank,
+    };
   },
 });
 
-// ─── Update ELO ─────────────────────────────────────────────────────────────
-export const updateElo = mutation({
+export const setDebatePublic = mutation({
+  args: { debateId: v.id("debates"), isPublic: v.boolean() },
+  handler: async (ctx, args) => {
+    const user = await requireUser(ctx);
+    const d = await ctx.db.get(args.debateId);
+    if (!d || d.userId !== user._id) throw new Error("Not your debate");
+    await ctx.db.patch(d._id, { isPublic: args.isPublic });
+  },
+});
+
+// ─── Record a finished debate (internal: called by the verdict action) ───────
+const K_BY_DIFFICULTY: Record<string, number> = { casual: 16, rigorous: 24, brutal: 32 };
+const AI_ELO_BY_DIFFICULTY: Record<string, number> = { casual: 1400, rigorous: 1700, brutal: 2000 };
+
+export const recordResult = internalMutation({
   args: {
     userId: v.id("users"),
-    verdict: v.string(),
-    scores: v.optional(
-      v.object({
-        logic: v.number(),
-        evidence: v.number(),
-        originality: v.number(),
-      })
-    ),
+    verdict: v.union(v.literal("Won"), v.literal("Lost"), v.literal("Draw")),
+    scores: v.object({ logic: v.number(), evidence: v.number(), originality: v.number() }), // 0-100
+    clarityScore: v.optional(v.number()),
     topic: v.string(),
     mode: v.string(),
-    transcript: v.optional(v.any()),
+    stance: v.string(),
+    difficulty: v.string(),
+    transcript: v.array(v.object({ role: v.string(), content: v.string() })),
   },
   handler: async (ctx, args) => {
     const user = await ctx.db.get(args.userId);
     if (!user) throw new Error("User not found");
 
-    const K = args.mode === "brutal" ? 32 : args.mode === "rigorous" ? 24 : 16;
-    const aiElo =
-      args.mode === "brutal" ? 2000 : args.mode === "rigorous" ? 1700 : 1400;
+    const K = K_BY_DIFFICULTY[args.difficulty] ?? 24;
+    const aiElo = AI_ELO_BY_DIFFICULTY[args.difficulty] ?? 1700;
     const expect = 1 / (1 + Math.pow(10, (aiElo - user.elo) / 400));
-    const actual =
-      args.verdict === "Won" ? 1 : args.verdict === "Draw" ? 0.5 : 0;
+    const actual = args.verdict === "Won" ? 1 : args.verdict === "Draw" ? 0.5 : 0;
     const delta = Math.round(K * (actual - expect));
     const newElo = Math.max(100, user.elo + delta);
 
-    const newWins = user.wins + (args.verdict === "Won" ? 1 : 0);
-    const newLosses = user.losses + (args.verdict === "Lost" ? 1 : 0);
-    const newDraws = user.draws + (args.verdict === "Draw" ? 1 : 0);
     const newStreak = args.verdict === "Won" ? user.streak + 1 : 0;
-    const newBest = Math.max(user.bestStreak, newStreak);
     const totalDebates = user.totalDebates + 1;
+    const achievements = [...(user.achievements ?? [])];
+    const add = (a: string) => { if (!achievements.includes(a)) achievements.push(a); };
+    if (args.verdict === "Won" && args.scores.logic >= 95) add("Flawless Victory");
+    if (newStreak >= 10) add("Unstoppable");
+    if (totalDebates >= 10) add("Veteran");
 
-    const currentAchievements = user.achievements || [];
-    const newAchievements = [...currentAchievements];
-
-    if (!newAchievements.includes("Flawless Victory") && args.scores?.logic === 10 && args.verdict === "Won") {
-      newAchievements.push("Flawless Victory");
-    }
-    if (!newAchievements.includes("Unstoppable") && newStreak >= 10) {
-      newAchievements.push("Unstoppable");
-    }
-    if (!newAchievements.includes("Veteran") && totalDebates >= 10) {
-      newAchievements.push("Veteran");
-    }
-
-    await ctx.db.patch(args.userId, {
+    await ctx.db.patch(user._id, {
       elo: newElo,
-      wins: newWins,
-      losses: newLosses,
-      draws: newDraws,
+      wins: user.wins + (args.verdict === "Won" ? 1 : 0),
+      losses: user.losses + (args.verdict === "Lost" ? 1 : 0),
+      draws: user.draws + (args.verdict === "Draw" ? 1 : 0),
       streak: newStreak,
-      bestStreak: newBest,
+      bestStreak: Math.max(user.bestStreak, newStreak),
       totalDebates,
-      achievements: newAchievements,
+      achievements,
     });
 
-    const today = new Date().toISOString().slice(0, 10);
     const debateId = await ctx.db.insert("debates", {
-      userId: args.userId,
-      date: today,
+      userId: user._id,
+      date: todayIST(),
       eloDelta: delta,
       topic: args.topic,
+      stance: args.stance,
+      difficulty: args.difficulty,
       verdict: args.verdict,
       mode: args.mode,
-      logicScore: args.scores?.logic || 0,
-      evidenceScore: args.scores?.evidence || 0,
-      originalityScore: args.scores?.originality || 0,
+      logicScore: args.scores.logic,
+      evidenceScore: args.scores.evidence,
+      originalityScore: args.scores.originality,
+      clarityScore: args.clarityScore,
       transcript: args.transcript,
+      isPublic: false,
     });
 
-    return { delta, newElo, newStreak, debateId: debateId };
+    return { delta, newElo, newStreak, debateId };
   },
 });
 
@@ -198,14 +248,11 @@ export const updateElo = mutation({
 export const getLeaderboard = query({
   args: {},
   handler: async (ctx) => {
-    // Global — top 50 by ELO
-    const topUsers = await ctx.db
-      .query("users")
-      .withIndex("by_elo")
-      .order("desc")
-      .take(50);
-
-    const global = topUsers.map((u) => ({
+    const top = await ctx.db.query("users").withIndex("by_elo").order("desc").take(150);
+    const global = top
+      .filter((u) => !u.isAnonymous && u.totalDebates > 0)
+      .slice(0, 50)
+      .map((u) => ({
         id: u._id,
         name: u.name || "Anonymous",
         elo: u.elo,
@@ -215,126 +262,31 @@ export const getLeaderboard = query({
         streak: u.streak,
         bestStreak: u.bestStreak,
         totalDebates: u.totalDebates,
-        authType: u.authType,
       }));
 
-    // Daily — top 50 by delta today
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayIST();
     const todayDebates = await ctx.db
       .query("debates")
       .withIndex("by_date", (q) => q.eq("date", today))
-      .collect();
+      .take(2000);
 
-    const dailyMap = new Map<
-      string,
-      { userId: Id<"users">; delta: number; count: number }
-    >();
+    const dailyMap = new Map<string, { userId: Id<"users">; delta: number; count: number }>();
     for (const d of todayDebates) {
-      const key = d.userId;
-      const existing = dailyMap.get(key);
-      if (existing) {
-        existing.delta += d.eloDelta;
-        existing.count += 1;
-      } else {
-        dailyMap.set(key, { userId: d.userId, delta: d.eloDelta, count: 1 });
-      }
+      const e = dailyMap.get(d.userId);
+      if (e) { e.delta += d.eloDelta; e.count += 1; }
+      else dailyMap.set(d.userId, { userId: d.userId, delta: d.eloDelta, count: 1 });
     }
-
-    const dailyEntries = Array.from(dailyMap.values())
-      .sort((a, b) => b.delta - a.delta)
-      .slice(0, 50);
-
-    const daily = await Promise.all(
-      dailyEntries.map(async (entry) => {
-        const user = await ctx.db.get(entry.userId);
-        return {
-          id: entry.userId,
-          name: user?.name || "Anonymous",
-          elo: user?.elo || 1200,
-          daily_delta: entry.delta,
-          daily_debates: entry.count,
-        };
-      })
-    );
+    const entries = Array.from(dailyMap.values()).sort((a, b) => b.delta - a.delta).slice(0, 50);
+    const daily = (
+      await Promise.all(
+        entries.map(async (e) => {
+          const u = await ctx.db.get(e.userId);
+          if (!u || u.isAnonymous) return null;
+          return { id: e.userId, name: u.name || "Anonymous", elo: u.elo, daily_delta: e.delta, daily_debates: e.count };
+        })
+      )
+    ).filter((x): x is NonNullable<typeof x> => x !== null);
 
     return { global, daily };
-  },
-});
-
-// ─── Merge Guest to Google ──────────────────────────────────────────────────
-export const mergeGuestToGoogle = mutation({
-  args: {
-    guestId: v.string(),
-    tokenIdentifier: v.string(),
-    name: v.optional(v.string()),
-    email: v.optional(v.string()),
-    image: v.optional(v.string()),
-  },
-  handler: async (ctx, args) => {
-    const guest = await ctx.db
-      .query("users")
-      .withIndex("by_guestId", (q) => q.eq("guestId", args.guestId))
-      .unique();
-
-    const google = await ctx.db
-      .query("users")
-      .withIndex("by_tokenIdentifier", (q) =>
-        q.eq("tokenIdentifier", args.tokenIdentifier)
-      )
-      .unique();
-
-    if (guest && !google) {
-      // Convert guest to Google account
-      await ctx.db.patch(guest._id, {
-        authType: "google",
-        tokenIdentifier: args.tokenIdentifier,
-        name: args.name || guest.name,
-        email: args.email,
-        image: args.image,
-      });
-      return guest;
-    }
-
-    if (google && guest && google._id !== guest._id) {
-      // Merge guest stats into Google account
-      await ctx.db.patch(google._id, {
-        elo: Math.max(google.elo, guest.elo),
-        wins: google.wins + guest.wins,
-        losses: google.losses + guest.losses,
-        draws: google.draws + guest.draws,
-        streak: Math.max(google.streak, guest.streak),
-        bestStreak: Math.max(google.bestStreak, guest.bestStreak),
-        totalDebates: google.totalDebates + guest.totalDebates,
-      });
-      // Transfer debate history
-      const guestDebates = await ctx.db
-        .query("debates")
-        .withIndex("by_userId", (q) => q.eq("userId", guest._id))
-        .collect();
-      for (const debate of guestDebates) {
-        await ctx.db.patch(debate._id, { userId: google._id });
-      }
-      // Transfer weakness profile
-      const guestWp = await ctx.db
-        .query("weaknessProfiles")
-        .withIndex("by_userId", (q) => q.eq("userId", guest._id))
-        .unique();
-      if (guestWp) {
-        const googleWp = await ctx.db
-          .query("weaknessProfiles")
-          .withIndex("by_userId", (q) => q.eq("userId", google._id))
-          .unique();
-        if (!googleWp) {
-          await ctx.db.patch(guestWp._id, { userId: google._id });
-        } else {
-          await ctx.db.delete(guestWp._id);
-        }
-      }
-      // Delete the guest user
-      await ctx.db.delete(guest._id);
-      return google;
-    }
-
-    return google || guest;
   },
 });

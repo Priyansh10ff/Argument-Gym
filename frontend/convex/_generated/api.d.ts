@@ -11,11 +11,14 @@
 import type * as auth from "../auth.js";
 import type * as crons from "../crons.js";
 import type * as daily from "../daily.js";
+import type * as dates from "../dates.js";
 import type * as debates from "../debates.js";
 import type * as http from "../http.js";
 import type * as llm from "../llm.js";
+import type * as llmClient from "../llmClient.js";
 import type * as prompts from "../prompts.js";
 import type * as rooms from "../rooms.js";
+import type * as roomsAi from "../roomsAi.js";
 import type * as users from "../users.js";
 import type * as weaknessProfiles from "../weaknessProfiles.js";
 
@@ -29,11 +32,14 @@ declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   crons: typeof crons;
   daily: typeof daily;
+  dates: typeof dates;
   debates: typeof debates;
   http: typeof http;
   llm: typeof llm;
+  llmClient: typeof llmClient;
   prompts: typeof prompts;
   rooms: typeof rooms;
+  roomsAi: typeof roomsAi;
   users: typeof users;
   weaknessProfiles: typeof weaknessProfiles;
 }>;

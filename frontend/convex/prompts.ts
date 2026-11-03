@@ -82,8 +82,8 @@ const SCORE_FORMAT = `
 After your response, ALWAYS append scores (score the USER's argument):
 |||SCORES|||{"logic": 0-10, "evidence": 0-10, "originality": 0-10, "roundFeedback": "one sharp sentence about the weakest point"}|||END|||
 
-ALWAYS also append claim hits (which of the user's claims by index 0,1,2 you challenged this round):
-|||CLAIM_HITS|||[true/false, true/false, true/false]|||END|||
+ALWAYS also append claim hits (one boolean per user claim, in index order):
+|||CLAIM_HITS|||[true/false, ...]|||END|||
 Only set true if you genuinely undermined that claim with a strong counter.
 
 For EXTRACT_CLAIMS action respond ONLY with:
@@ -92,7 +92,8 @@ For EXTRACT_CLAIMS action respond ONLY with:
 const VERDICT_FORMAT = `
 For FINAL_VERDICT action respond ONLY with:
 |||VERDICT|||{"claimResults": [{"claim": "...", "survived": true, "note": "..."}], "overallFeedback": "2-3 sentence honest assessment", "strengths": ["..."], "weaknesses": ["..."], "scores": {"logic": 0-100, "evidence": 0-100, "originality": 0-100, "perspective": 0-100}, "clarityScore": 0-100, "verdict": "Won"}|||END|||
-verdict must be exactly "Won", "Lost", or "Draw".`;
+verdict must be exactly "Won", "Lost", or "Draw". Scores in the verdict are 0-100.
+In sales mode also include "failedObjections": ["short objection the user never adequately answered", ...] inside the VERDICT JSON.`;
 
 // ─── Weakness context builder ─────────────────────────────────────────────────
 interface WeaknessProfile {
@@ -105,20 +106,18 @@ interface WeaknessProfile {
   objectionFailures: string;
 }
 
+function safeParse<T>(s: string | undefined, fallback: T): T {
+  try { return s ? (JSON.parse(s) as T) : fallback; } catch { return fallback; }
+}
+
 export function buildWeaknessContext(
   profile: WeaknessProfile | null
 ): string {
   if (!profile || profile.totalDebates < 2) return "";
 
-  const weaknesses: string[] = JSON.parse(
-    profile.commonWeaknesses || "[]"
-  );
-  const fallacies: Record<string, number> = JSON.parse(
-    profile.fallacyHits || "{}"
-  );
-  const objFails: Record<string, number> = JSON.parse(
-    profile.objectionFailures || "{}"
-  );
+  const weaknesses = safeParse<string[]>(profile.commonWeaknesses, []);
+  const fallacies = safeParse<Record<string, number>>(profile.fallacyHits, {});
+  const objFails = safeParse<Record<string, number>>(profile.objectionFailures, {});
 
   const topFallacies = Object.entries(fallacies)
     .sort(([, a], [, b]) => b - a)
@@ -284,17 +283,3 @@ For FINAL_VERDICT respond ONLY with:
   "bestArgument": "The single strongest argument made in the entire debate",
   "mostEgregious": "The weakest argument or biggest logical failure"
 }|||END|||`;
-
-// ─── Shared model map — single source of truth ──────────────────────────────
-// Both http.ts (streaming) and llm.ts (non-streaming) import from here.
-export const MODEL_MAP: Record<string, string> = {
-  auto:   "deepseek/deepseek-v4-flash",
-  claude: "anthropic/claude-3.5-sonnet",
-  gpt4:   "openai/gpt-4o",
-  gemini: "google/gemini-flash-1.5",
-  llama:  "meta-llama/llama-3.3-70b-instruct:free",
-};
-
-export function resolveModel(modelKey?: string): string {
-  return MODEL_MAP[modelKey ?? "auto"] ?? MODEL_MAP["auto"];
-}

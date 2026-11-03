@@ -16,7 +16,6 @@ import SpectatorView  from './components/SpectatorView';
 import Profile        from './components/Profile';
 import Replay         from './components/Replay';
 import NavBar         from './components/NavBar';
-import { getUserName } from './lib/identity';
 
 export default function App() {
   const gym = useGym();
@@ -41,11 +40,7 @@ export default function App() {
     } else if (joinCode && joinCode.length === 8) {
       setShowMarketing(false);
       setHvhMode('room');
-      setHvhData({
-        roomCode: joinCode.toUpperCase(),
-        userId: localStorage.getItem('arg_gym_uid') || crypto.randomUUID(),
-        name: getUserName() || 'Anonymous',
-      });
+      setHvhData({ roomCode: joinCode.toUpperCase() });
       window.history.replaceState({}, '', window.location.pathname);
     }
   }, []);
@@ -135,8 +130,6 @@ export default function App() {
         <HvHSparring
           roomId={hvhData.roomId}
           roomCode={hvhData.roomCode}
-          userId={hvhData.userId}
-          name={hvhData.name}
           onBack={() => { setHvhMode(null); setHvhData(null); }}
         />
         <Analytics />
@@ -177,7 +170,7 @@ export default function App() {
       {(() => {
         switch (gym.phase) {
           case PHASES.LANDING:
-            return <Landing onStart={handleStart} />;
+            return <Landing onStart={handleStart} resumable={gym.resumable} onResume={gym.resume} onDiscardResume={gym.discardResume} />;
           case PHASES.STATEMENT:
             return (
               <Statement
@@ -211,7 +204,6 @@ export default function App() {
               />
             );
           case PHASES.SIDE_SWITCH_OFFER:
-            if (gym.mode === 'courtroom') { gym.declineSideSwitch(); return null; }
             return (
               <SideSwitchOffer
                 topic={gym.topic} stance={gym.stance}

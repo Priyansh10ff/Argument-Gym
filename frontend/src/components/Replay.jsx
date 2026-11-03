@@ -7,7 +7,7 @@ export default function Replay({ debateId, onBack }) {
   const debate = useQuery(api.debates.getReplay, { debateId });
 
   if (debate === undefined) return <div className={styles.loading}>Loading replay...</div>;
-  if (debate === null) return <div className={styles.error}>Replay not found.</div>;
+  if (debate === null) return <div className={styles.error}>Replay not found, or it hasn't been shared by its owner.</div>;
 
   return (
     <div className={styles.wrap}>
@@ -27,9 +27,10 @@ export default function Replay({ debateId, onBack }) {
          <div className={styles.verdictCard}>
            <h2 className={styles.verdictTitle}>VERDICT: <span className={`${styles.verdictResult} ${styles['verdict' + debate.verdict]}`}>{debate.verdict}</span></h2>
            <div className={styles.scores}>
-             <span>Logic: {debate.logicScore}/10</span>
-             <span>Evidence: {debate.evidenceScore}/10</span>
-             <span>Originality: {debate.originalityScore}/10</span>
+             <span>Logic: {debate.logicScore}/100</span>
+             <span>Evidence: {debate.evidenceScore}/100</span>
+             <span>Originality: {debate.originalityScore}/100</span>
+             {debate.clarityScore != null && <span>Clarity: {debate.clarityScore}/100</span>}
            </div>
          </div>
 

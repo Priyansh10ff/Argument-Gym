@@ -4,7 +4,6 @@ import { MODES, AI_MODELS } from '../hooks/useGym';
 import { useAuth } from '../lib/auth';
 import { useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
-import { getLocalElo } from '../lib/identity';
 
 const STARTERS = [
   'AI will replace most human jobs',
@@ -31,7 +30,7 @@ const DIFFICULTY_DESC = {
   brutal:   'Socratic — questions every premise, no quarter given',
 };
 
-export default function Landing({ onStart }) {
+export default function Landing({ onStart, resumable, onResume, onDiscardResume }) {
   const [topic,    setTopic]   = useState('');
   const [stance,   setStance]  = useState('for');
   const [diff,     setDiff]    = useState('rigorous');
@@ -47,7 +46,7 @@ export default function Landing({ onStart }) {
   const leaderboard = useQuery(api.users.getLeaderboard);
 
   const auth = useAuth();
-  const stats = auth.isGuest ? getLocalElo() : auth.user;
+  const stats = auth.user;
   const currentUserId = auth.getUserId();
 
   const handleNameBlur = (e) => {
@@ -72,7 +71,7 @@ export default function Landing({ onStart }) {
             {stats && (
               <div className={styles.navStats}>
                 <span className={styles.navElo}>⚡ {stats.elo} ELO</span>
-                {auth.isGuest && <span className={styles.navLocal}>LOCAL</span>}
+                {auth.isGuest && <span className={styles.navLocal}>GUEST</span>}
                 {(stats.streak || 0) > 1 && <span className={styles.navStreak}>🔥 {stats.streak}</span>}
               </div>
             )}
@@ -88,7 +87,19 @@ export default function Landing({ onStart }) {
         {/* Guest warning */}
         {auth.isGuest && (
           <div className={styles.guestWarning}>
-            ⚠️ <strong>Guest Mode:</strong> ELO is saved locally only. Sign in via Profile to secure your rating.
+            <strong>Guest session:</strong> your rating lives in this browser only. Sign in via Profile to keep it across devices and join the leaderboard.
+          </div>
+        )}
+
+        {resumable && (
+          <div className={styles.daily}>
+            <div className={styles.dailyHeader}>
+              <span className={styles.dailyBadge}>UNFINISHED DEBATE</span>
+              <button className={styles.dailyRefresh} onClick={onDiscardResume} style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer' }}>DISCARD</button>
+            </div>
+            <button className={styles.dailyTopicBtn} onClick={onResume}>
+              Resume: {resumable.topic} (round {resumable.currentRound}) →
+            </button>
           </div>
         )}
 
@@ -283,9 +294,9 @@ export default function Landing({ onStart }) {
             ) : (
               <div className={styles.lbList}>
                 {(tab === 'global' ? leaderboard.global : leaderboard.daily).map((u, i) => {
-                  const isMe = u._id === currentUserId || u.id === currentUserId;
+                  const isMe = u.id === currentUserId;
                   return (
-                    <div key={u._id || u.id} className={`${styles.lbRow} ${isMe ? styles.lbSelf : ''}`} ref={isMe ? (el => el?.scrollIntoView({ block: 'nearest' })) : null}>
+                    <div key={u.id} className={`${styles.lbRow} ${isMe ? styles.lbSelf : ''}`} ref={isMe ? (el => el?.scrollIntoView({ block: 'nearest' })) : null}>
                       <span className={styles.lbRank}>{String(i + 1).padStart(2, '0')}</span>
                       <span className={styles.lbName}>{u.name || 'Anonymous'}{isMe ? ' (YOU)' : ''}</span>
                       <span className={styles.lbElo}>{tab === 'global' ? `${u.elo} ELO` : `+${u.daily_delta ?? 0}`}</span>

@@ -1,6 +1,5 @@
-import React, { useState } from 'react';
+import React from 'react';
 import styles from './MarketingPage.module.css';
-import { useAuth } from '../lib/auth';
 
 const STEPS = [
   { n: '01', title: 'Pick your fight', desc: 'Choose a topic, take a stance, set the difficulty — casual, rigorous, or brutal.' },
@@ -34,40 +33,12 @@ const MODES = [
 ];
 
 export default function MarketingPage({ onEnter }) {
-  const [showAuthModal, setShowAuthModal] = useState(false);
-  const auth = useAuth();
 
-  const handleEnterClick = () => {
-    // Never gate entry behind auth — guests can enter immediately
-    // Auth can be initiated from the Landing page or Profile
-    onEnter();
-  };
+  const handleEnterClick = () => onEnter();
 
   return (
     <div className={styles.page}>
       <div className={styles.noise} />
-
-      {/* ── Auth Modal ── */}
-      {showAuthModal && (
-        <div className={styles.modalOverlay}>
-          <div className={styles.modalContent}>
-            <h2 className={styles.modalTitle}>ENTER THE GYM</h2>
-            <p className={styles.modalSub}>How do you want to play?</p>
-            <div className={styles.modalActions}>
-              <button className={styles.modalBtnGoogle} onClick={auth.signInWithGoogle}>
-                Sign in with Google
-              </button>
-              <button className={styles.modalBtnGuest} onClick={onEnter}>
-                Play as Guest
-              </button>
-            </div>
-            <p className={styles.modalNote}>
-              Google accounts save your ELO, match history, and weakness profile.
-            </p>
-            <button className={styles.modalClose} onClick={() => setShowAuthModal(false)}>✕</button>
-          </div>
-        </div>
-      )}
 
       {/* ── Hero ── */}
       <section className={styles.hero}>
@@ -211,13 +182,13 @@ export default function MarketingPage({ onEnter }) {
               <p className={styles.sectionLabel}>OPEN SOURCE</p>
               <h2 className={styles.ossTitle}>Self-host it.<br />Own your data.</h2>
               <p className={styles.ossSub}>
-                MIT licensed. Bring your own API key — OpenRouter, OpenAI, Groq, or any
-                OpenAI-compatible endpoint. Your debate history stays on your machine.
+                MIT licensed. Bring your own API key — OpenRouter, Anthropic, or any
+                OpenAI-compatible endpoint — and run it on your own Convex project.
               </p>
               <div className={styles.ossPoints}>
-                <div className={styles.ossPoint}><span>—</span> Node.js 18+ · React 18 · Socket.IO</div>
-                <div className={styles.ossPoint}><span>—</span> SQLite database, zero external services</div>
-                <div className={styles.ossPoint}><span>—</span> Docker support included</div>
+                <div className={styles.ossPoint}><span>—</span> React 18 · Vite · Convex (realtime DB, functions, cron)</div>
+                <div className={styles.ossPoint}><span>—</span> Any OpenAI-compatible model via OpenRouter, or Claude directly</div>
+                <div className={styles.ossPoint}><span>—</span> Deploy the frontend anywhere static; Convex hosts the backend</div>
                 <div className={styles.ossPoint}><span>—</span> MIT licence — fork, modify, distribute</div>
               </div>
             </div>
@@ -225,7 +196,7 @@ export default function MarketingPage({ onEnter }) {
               <div className={styles.codeBlock}>
                 <p className={styles.codeComment}># clone and run in 3 commands</p>
                 <p className={styles.codeLine}><span className={styles.codePrompt}>$</span> git clone https://github.com/Priyansh10ff/Argument-Gym</p>
-                <p className={styles.codeLine}><span className={styles.codePrompt}>$</span> npm run install:all</p>
+                <p className={styles.codeLine}><span className={styles.codePrompt}>$</span> npm run install:all &amp;&amp; npm run dev:convex</p>
                 <p className={styles.codeLine}><span className={styles.codePrompt}>$</span> npm run dev</p>
               </div>
             </div>

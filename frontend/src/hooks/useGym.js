@@ -1,9 +1,8 @@
-import { useState, useCallback, useRef } from 'react';
-import { useAction, useMutation, useQuery } from 'convex/react';
+import { useState, useCallback, useRef, useEffect } from 'react';
+import { useAction } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import { useAuth } from '../lib/auth';
-import { streamArgue, parseSSEStream } from '../lib/api';
-import { updateLocalElo } from '../lib/identity';
+import { streamArgue, parseSSEStream, StreamError } from '../lib/api';
 
 export const PHASES = {
   LANDING:          'landing',
@@ -39,11 +38,28 @@ export const AI_MODELS = [
   { id: 'auto',   name: 'Auto (Free)',    badge: 'DEEPSEEK', desc: 'DeepSeek V4 Flash — free tier. Fast and capable.' },
   { id: 'claude', name: 'Claude Sonnet', badge: 'ANTHROPIC',  desc: 'Best structured reasoning. Recommended for Court & Sales Gym.' },
   { id: 'gpt4',   name: 'GPT-4o',        badge: 'OPENAI',     desc: 'Strong all-round performance. Reliable structured output.' },
-  { id: 'gemini', name: 'Gemini Flash',  badge: 'GOOGLE',     desc: 'Fast with great context window.' },
-  { id: 'llama',  name: 'Llama 3.3 70B', badge: 'META',       desc: 'Open-source powerhouse. Free via OpenRouter.' },
+  { id: 'gemini', name: 'Gemini Flash',  badge: 'GOOGLE',     desc: 'Fast with a large context window.' },
+  { id: 'llama',  name: 'Llama 3.3 70B', badge: 'META',       desc: 'Open-weights model via OpenRouter.' },
 ];
 
 const MAX_CLAIM_HP = 3;
+const MAX_ROUNDS = 5;
+const RESUME_KEY = 'arg_gym_session_v2';
+
+const emptyScores = { logic: 0, evidence: 0, originality: 0 };
+const hpFor = (claims) => claims.map(() => MAX_CLAIM_HP);
+const flip = (s) => (s === 'for' ? 'against' : 'for');
+
+function loadSaved() {
+  try {
+    const raw = localStorage.getItem(RESUME_KEY);
+    if (!raw) return null;
+    const s = JSON.parse(raw);
+    if (!s || s.phase !== PHASES.SPARRING || !Array.isArray(s.rounds) || s.rounds.length === 0) return null;
+    if (Date.now() - (s.savedAt || 0) > 24 * 60 * 60 * 1000) return null;
+    return s;
+  } catch (_) { return null; }
+}
 
 export function useGym() {
   const [phase, setPhase]               = useState(PHASES.LANDING);
@@ -57,7 +73,7 @@ export function useGym() {
   const [statement, setStatement]       = useState('');
   const [claims, setClaims]             = useState([]);
   const [claimSummary, setClaimSummary] = useState('');
-  const [claimsHp, setClaimsHp]         = useState([MAX_CLAIM_HP, MAX_CLAIM_HP, MAX_CLAIM_HP]);
+  const [claimsHp, setClaimsHp]         = useState([]);
   const [messages, setMessages]         = useState([]);
   const [rounds, setRounds]             = useState([]);
   const [currentRound, setCurrentRound] = useState(0);
@@ -66,162 +82,123 @@ export function useGym() {
   const [error, setError]               = useState('');
   const [sideSwitch, setSideSwitch]     = useState(false);
   const [verdict, setVerdict]           = useState(null);
-  const [runningScores, setRunningScores] = useState({ logic: 0, evidence: 0, originality: 0 });
+  const [runningScores, setRunningScores] = useState(emptyScores);
   const [eloResult, setEloResult]       = useState(null);
   const [streamingText, setStreamingText] = useState('');
-  const MAX_ROUNDS = 5;
+  const [resumable, setResumable]       = useState(() => loadSaved());
 
   const messagesRef = useRef([]);
   messagesRef.current = messages;
 
-  // ── Auth — must be called unconditionally (Rules of Hooks) ──────────────
   const auth = useAuth();
+  const extractClaimsAction = useAction(api.llm.extractClaims);
+  const argueAction         = useAction(api.llm.argue);
+  const getVerdictAction    = useAction(api.llm.getVerdict);
 
-  // ── Convex actions ───────────────────────────────────────────────────────
-  const extractClaimsAction  = useAction(api.llm.extractClaims);
-  const argueAction          = useAction(api.llm.argue);
-  const getVerdictAction     = useAction(api.llm.getVerdict);
-  const updateEloMutation    = useMutation(api.users.updateElo);
-  const updateWeaknessAction = useMutation(api.weaknessProfiles.update);
+  // ── Persist an in-progress debate so a refresh doesn't lose it ───────────
+  useEffect(() => {
+    if (phase === PHASES.SPARRING && rounds.length > 0) {
+      try {
+        localStorage.setItem(RESUME_KEY, JSON.stringify({
+          phase, mode, model, topic, stance, difficulty, scenario, persona, statement,
+          claims, claimSummary, claimsHp, messages, rounds, currentRound, sideSwitch, runningScores,
+          savedAt: Date.now(),
+        }));
+      } catch (_) {}
+    } else if (phase === PHASES.VERDICT || phase === PHASES.LANDING) {
+      try { localStorage.removeItem(RESUME_KEY); } catch (_) {}
+    }
+  }, [phase, rounds, claimsHp, messages, sideSwitch]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const weaknessProfile = useQuery(
-    api.weaknessProfiles.get,
-    auth?.user?._id && !auth.isGuest ? { userId: auth.user._id } : 'skip'
-  );
+  const resume = useCallback(() => {
+    const s = resumable;
+    if (!s) return;
+    setMode(s.mode); setModel(s.model); setTopic(s.topic); setStance(s.stance); setDifficulty(s.difficulty);
+    setScenario(s.scenario || ''); setPersona(s.persona || 'skeptical_cfo'); setStatement(s.statement || '');
+    setClaims(s.claims); setClaimSummary(s.claimSummary || ''); setClaimsHp(s.claimsHp);
+    setMessages(s.messages); setRounds(s.rounds); setCurrentRound(s.currentRound);
+    setSideSwitch(!!s.sideSwitch); setRunningScores(s.runningScores || emptyScores);
+    setError(''); setResumable(null);
+    setPhase(PHASES.SPARRING);
+  }, [resumable]);
 
-  const updateRunningScores = (roundsArr) => {
-    if (!roundsArr.length) return;
-    const avg = (key) => Math.round(
-      roundsArr.reduce((s, r) => s + (r.scores?.[key] || 0), 0) / roundsArr.length * 10
-    );
-    setRunningScores({ logic: avg('logic'), evidence: avg('evidence'), originality: avg('originality') });
+  const discardResume = useCallback(() => {
+    try { localStorage.removeItem(RESUME_KEY); } catch (_) {}
+    setResumable(null);
+  }, []);
+
+  const computeRunning = (roundsArr) => {
+    const scored = roundsArr.filter(r => r.scores);
+    if (!scored.length) return emptyScores;
+    const avg = (key) => Math.round(scored.reduce((s, r) => s + (r.scores[key] || 0), 0) / scored.length * 10);
+    return { logic: avg('logic'), evidence: avg('evidence'), originality: avg('originality') };
   };
 
-  // ── Streaming argue — shows error instead of silently swallowing ─────────
-  const argueStream = useCallback(async (msgs, currentClaims, currentMode, currentTopic, currentStance, currentDifficulty, currentScenario, currentPersona) => {
+  // ── One argue turn: stream first, fall back to the non-streaming action ──
+  const argueTurn = useCallback(async (msgs, opts) => {
+    const body = {
+      messages: msgs,
+      topic: opts.topic, stance: opts.stance, difficulty: opts.difficulty,
+      claims: opts.claims, mode: opts.mode, scenario: opts.scenario, persona: opts.persona, model,
+    };
     setStreamingText('');
-    let streamError = null;
-
     try {
-      const reader = await streamArgue({
-        messages: msgs,
-        topic: currentTopic || topic,
-        stance: currentStance || stance,
-        difficulty: currentDifficulty || difficulty,
-        claims: currentClaims || claims,
-        mode: currentMode || mode,
-        scenario: currentScenario || scenario,
-        persona: currentPersona || persona,
-        model,
-        weaknessProfile: weaknessProfile || null,
-      });
-
+      const reader = await streamArgue(body, auth.token);
       let finalData = null;
-      let streamedText = '';
-
+      let streamed = '';
+      let streamError = null;
       for await (const event of parseSSEStream(reader)) {
-        if (event.done) {
-          finalData = event;
-        } else if (event.token) {
-          streamedText += event.token;
-          setStreamingText(streamedText);
-        } else if (event.error) {
-          streamError = event.error;
-          break;
-        }
+        if (event.done) finalData = event;
+        else if (event.token) { streamed += event.token; setStreamingText(streamed); }
+        else if (event.error) { streamError = event.error; break; }
       }
-
       setStreamingText('');
-
       if (streamError) throw new Error(streamError);
-
-      return finalData || {
-        argument: streamedText,
-        scores: { logic: 7, evidence: 6, originality: 7, roundFeedback: '' },
-        claimHits: [false, false, false],
-        judgeRuling: null,
-      };
-    } catch (streamErr) {
+      if (!finalData || !finalData.argument) throw new Error('Empty reply from model');
+      return finalData;
+    } catch (err) {
       setStreamingText('');
-      // Surface the actual error message — don't silently swallow it
-      const errMsg = streamErr?.message || 'Streaming failed';
-      const isRateLimit = errMsg.includes('429') || errMsg.toLowerCase().includes('overwhelmed');
-
-      if (isRateLimit) throw new Error('AI is currently overwhelmed. Please wait a moment and try again.');
-
-      // Fallback to non-streaming action
+      // Don't retry what will fail again.
+      if (err instanceof StreamError && (err.status === 429 || err.status === 401)) throw err;
       try {
-        return await argueAction({
-          messages: msgs,
-          topic: currentTopic || topic,
-          stance: currentStance || stance,
-          difficulty: currentDifficulty || difficulty,
-          claims: currentClaims || claims,
-          mode: currentMode || mode,
-          scenario: currentScenario || scenario,
-          persona: currentPersona || persona,
-          model,
-          weaknessProfile: weaknessProfile || null,
-        });
+        return await argueAction(body);
       } catch (fallbackErr) {
-        // Now surface the actual error clearly
-        const msg = fallbackErr?.message || errMsg;
-        throw new Error(msg.includes('API_KEY') || msg.includes('401')
-          ? 'API key missing or invalid. Check your Convex environment variables.'
-          : msg.includes('429') ? 'Rate limited. Please wait a moment.'
-          : `AI failed: ${msg}`
-        );
+        throw new Error(fallbackErr?.message || err?.message || 'AI failed to respond.');
       }
     }
-  }, [topic, stance, difficulty, claims, mode, scenario, persona, model, argueAction, weaknessProfile]);
+  }, [model, auth.token, argueAction]);
 
-  const fetchVerdict = useCallback(async (msgs) => {
+  const applyTurn = (prevRounds, prevHp, roundNum, userArg, data) => {
+    const round = {
+      round: roundNum, userArg, aiArg: data.argument,
+      scores: data.scores || null, claimHits: data.claimHits || null, judgeRuling: data.judgeRuling || null,
+    };
+    const newRounds = [...prevRounds, round];
+    const newHp = prevHp.map((hp, i) => (data.claimHits?.[i] ? Math.max(0, hp - 1) : hp));
+    setRounds(newRounds);
+    setCurrentRound(roundNum);
+    setClaimsHp(newHp);
+    setRunningScores(computeRunning(newRounds));
+    return { newRounds, newHp };
+  };
+
+  const fetchVerdict = useCallback(async (msgs, currentStance) => {
     const finalMsgs = msgs || messagesRef.current;
     setPhase(PHASES.VERDICT_LOADING);
+    setError('');
     try {
       const data = await getVerdictAction({
-        messages: finalMsgs, topic, stance, difficulty,
+        messages: finalMsgs, topic, stance: currentStance || stance, difficulty,
         claims, sideSwitch, mode, scenario, persona, model,
       });
       setVerdict(data);
+      setEloResult(data.eloResult || null);
       setPhase(PHASES.VERDICT);
-
-      try {
-        if (auth?.user?._id && !auth.isGuest) {
-          const elo = await updateEloMutation({
-            userId: auth.user._id,
-            verdict: data.verdict,
-            scores: data.scores ? {
-              logic: data.scores.logic || 0,
-              evidence: data.scores.evidence || 0,
-              originality: data.scores.originality || 0,
-            } : undefined,
-            topic, mode,
-            transcript: finalMsgs,
-          });
-          setEloResult(elo);
-          try {
-            await updateWeaknessAction({
-              userId: auth.user._id,
-              scores: data.scores ? {
-                logic: data.scores.logic || 0,
-                evidence: data.scores.evidence || 0,
-                originality: data.scores.originality || 0,
-              } : undefined,
-              weaknesses: data.weaknesses,
-              overallFeedback: data.overallFeedback,
-            });
-          } catch (_) {}
-        } else {
-          const elo = updateLocalElo(data.verdict, mode);
-          setEloResult(elo);
-        }
-      } catch (_) {}
     } catch (e) {
       setError(e.message || 'Failed to generate verdict.');
       setPhase(PHASES.SPARRING);
     }
-  }, [topic, stance, difficulty, claims, sideSwitch, mode, scenario, persona, model, auth, getVerdictAction, updateEloMutation, updateWeaknessAction]);
+  }, [topic, stance, difficulty, claims, sideSwitch, mode, scenario, persona, model, getVerdictAction]);
 
   const startDebate = useCallback((selectedTopic) => {
     setTopic(selectedTopic || topic);
@@ -234,15 +211,13 @@ export function useGym() {
     setPhase(PHASES.EXTRACTING);
     setError('');
     try {
-      const data = await extractClaimsAction({
-        statement, topic, stance, difficulty, mode, scenario, persona, model,
-      });
+      const data = await extractClaimsAction({ statement, topic, stance, difficulty, mode, scenario, persona, model });
       setClaims(data.claims);
       setClaimSummary(data.summary);
-      setClaimsHp([MAX_CLAIM_HP, MAX_CLAIM_HP, MAX_CLAIM_HP]);
+      setClaimsHp(hpFor(data.claims));
       setPhase(PHASES.CLAIMS_CONFIRM);
     } catch (e) {
-      setError(e.message || 'Failed to process your argument. Check your API connection.');
+      setError(e.message || 'Failed to process your argument.');
       setPhase(PHASES.STATEMENT);
     }
   }, [statement, topic, stance, difficulty, mode, scenario, persona, model, extractClaimsAction]);
@@ -251,107 +226,94 @@ export function useGym() {
     setPhase(PHASES.SPARRING);
     setLoading(true);
     setError('');
-    const openingMsg = { role: 'user', content: `My opening argument: ${statement}` };
-    const newMessages = [openingMsg];
+    const newMessages = [{ role: 'user', content: `My opening argument: ${statement}` }];
     setMessages(newMessages);
     try {
-      const data = await argueStream(newMessages, claims, mode, topic, stance, difficulty, scenario, persona);
-      const aiMsg = { role: 'assistant', content: data.argument };
-      const updated = [...newMessages, aiMsg];
+      const data = await argueTurn(newMessages, { topic, stance, difficulty, claims, mode, scenario, persona });
+      const updated = [...newMessages, { role: 'assistant', content: data.argument }];
       setMessages(updated);
-      const round = { round: 1, userArg: statement, aiArg: data.argument, scores: data.scores, claimHits: data.claimHits, judgeRuling: data.judgeRuling };
-      setRounds([round]);
-      setCurrentRound(1);
-      updateRunningScores([round]);
-      const newHp = [MAX_CLAIM_HP, MAX_CLAIM_HP, MAX_CLAIM_HP].map(
-        (hp, i) => data.claimHits?.[i] ? Math.max(0, hp - 1) : hp
-      );
-      setClaimsHp(newHp);
-      if (newHp.every(hp => hp === 0)) fetchVerdict(updated);
+      const { newHp } = applyTurn([], hpFor(claims), 1, statement, data);
+      if (newHp.length && newHp.every(hp => hp === 0)) await fetchVerdict(updated, stance);
     } catch (e) {
       setError(e.message || 'AI failed to respond. Try again.');
-      setPhase(PHASES.SPARRING);
+      setMessages([]);
+      setPhase(PHASES.CLAIMS_CONFIRM);
     }
     setLoading(false);
-  }, [statement, topic, stance, difficulty, claims, mode, scenario, persona, fetchVerdict, argueStream]);
+  }, [statement, topic, stance, difficulty, claims, mode, scenario, persona, fetchVerdict, argueTurn]);
 
   const submitRound = useCallback(async () => {
     if (!userInput.trim() || loading) return;
     const nextRound = currentRound + 1;
+    const text = userInput;
     setLoading(true);
     setError('');
-
-    const userMsg     = { role: 'user', content: userInput };
-    const newMessages = [...messages, userMsg];
+    const newMessages = [...messages, { role: 'user', content: text }];
     setMessages(newMessages);
     setUserInput('');
-
     try {
-      const data = await argueStream(newMessages, claims, mode, topic, stance, difficulty, scenario, persona);
-      const aiMsg = { role: 'assistant', content: data.argument };
-      const updated = [...newMessages, aiMsg];
+      const data = await argueTurn(newMessages, { topic, stance, difficulty, claims, mode, scenario, persona });
+      const updated = [...newMessages, { role: 'assistant', content: data.argument }];
       setMessages(updated);
+      const { newHp } = applyTurn(rounds, claimsHp, nextRound, text, data);
 
-      const round = { round: nextRound, userArg: userInput, aiArg: data.argument, scores: data.scores, claimHits: data.claimHits, judgeRuling: data.judgeRuling };
-      const newRounds = [...rounds, round];
-      setRounds(newRounds);
-      setCurrentRound(nextRound);
-      updateRunningScores(newRounds);
-
-      const newHp = claimsHp.map(
-        (hp, i) => data.claimHits?.[i] ? Math.max(0, hp - 1) : hp
-      );
-      setClaimsHp(newHp);
-
-      if (newHp.every(hp => hp === 0)) {
-        await fetchVerdict(updated);
+      if (newHp.length && newHp.every(hp => hp === 0)) {
+        await fetchVerdict(updated, stance);
       } else if (nextRound >= MAX_ROUNDS) {
-        await fetchVerdict(updated);
+        await fetchVerdict(updated, stance);
       } else if (nextRound >= 3 && !sideSwitch && mode !== 'courtroom') {
         setPhase(PHASES.SIDE_SWITCH_OFFER);
       }
     } catch (e) {
+      // Put the user's text back so nothing is lost.
+      setMessages(messages);
+      setUserInput(text);
       setError(e.message || 'AI failed to respond. Try again.');
     }
     setLoading(false);
-  }, [userInput, loading, messages, currentRound, rounds, claimsHp, topic, stance, difficulty, claims, sideSwitch, mode, scenario, persona, fetchVerdict, argueStream]);
+  }, [userInput, loading, messages, currentRound, rounds, claimsHp, topic, stance, difficulty, claims, sideSwitch, mode, scenario, persona, fetchVerdict, argueTurn]);
 
   const declineSideSwitch = useCallback(() => setPhase(PHASES.SPARRING), []);
 
   const acceptSideSwitch = useCallback(async () => {
-    setSideSwitch(true);
+    const newStance = flip(stance);
     setPhase(PHASES.SIDE_SWITCHING);
     setLoading(true);
-    const switchMsg = {
-      role: 'user',
-      content: `[SIDE SWITCH] I will now argue the OPPOSITE position. New stance: ${stance === 'for' ? 'against' : 'for'}. Please now defend my original position.`
-    };
-    const newMessages = [...messages, switchMsg];
+    setError('');
+    const switchText = `[SIDE SWITCH] I will now argue the OPPOSITE position. New stance: ${newStance}. You now defend my original position.`;
+    const newMessages = [...messages, { role: 'user', content: switchText }];
     setMessages(newMessages);
     try {
-      const data = await argueStream(newMessages, claims, mode, topic, stance === 'for' ? 'against' : 'for', difficulty, scenario, persona);
-      setMessages([...newMessages, { role: 'assistant', content: data.argument }]);
+      const data = await argueTurn(newMessages, { topic, stance: newStance, difficulty, claims, mode, scenario, persona });
+      const updated = [...newMessages, { role: 'assistant', content: data.argument }];
+      setMessages(updated);
+      setStance(newStance);
+      setSideSwitch(true);
+      // The switch counts as a round so the reply is visible in the feed.
+      applyTurn(rounds, claimsHp, currentRound + 1, 'Switched sides — now arguing ' + newStance.toUpperCase(), data);
       setPhase(PHASES.SPARRING);
     } catch (e) {
+      setMessages(messages);
       setError(e.message || 'Side switch failed. Try again.');
       setPhase(PHASES.SIDE_SWITCH_OFFER);
     }
     setLoading(false);
-  }, [messages, topic, stance, difficulty, claims, mode, scenario, persona, argueStream]);
+  }, [messages, rounds, claimsHp, currentRound, topic, stance, difficulty, claims, mode, scenario, persona, argueTurn]);
 
-  const endEarly = useCallback(() => fetchVerdict(), [fetchVerdict]);
+  const endEarly = useCallback(() => fetchVerdict(undefined, stance), [fetchVerdict, stance]);
 
   const reset = useCallback(() => {
     setPhase(PHASES.LANDING);
     setMode('standard'); setModel('auto'); setTopic(''); setStance('for'); setDifficulty('rigorous');
     setScenario(''); setPersona('skeptical_cfo');
-    setStatement(''); setClaims([]); setClaimSummary('');
-    setClaimsHp([MAX_CLAIM_HP, MAX_CLAIM_HP, MAX_CLAIM_HP]);
+    setStatement(''); setClaims([]); setClaimSummary(''); setClaimsHp([]);
     setMessages([]); setRounds([]); setCurrentRound(0);
     setUserInput(''); setLoading(false); setError('');
     setSideSwitch(false); setVerdict(null); setEloResult(null);
-    setRunningScores({ logic: 0, evidence: 0, originality: 0 });
+    setRunningScores(emptyScores);
     setStreamingText('');
+    try { localStorage.removeItem(RESUME_KEY); } catch (_) {}
+    setResumable(null);
   }, []);
 
   return {
@@ -361,6 +323,7 @@ export function useGym() {
     messages, rounds, currentRound, userInput, setUserInput,
     loading, error, sideSwitch, verdict, runningScores,
     eloResult, MAX_ROUNDS, streamingText,
+    resumable, resume, discardResume,
     startDebate, submitStatement, confirmClaims, submitRound,
     declineSideSwitch, acceptSideSwitch, endEarly, reset,
   };

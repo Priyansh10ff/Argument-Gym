@@ -55,7 +55,7 @@ export default function Verdict({ verdict, topic, stance, claims, eloResult, onR
       '',
       `"${verdict.overallFeedback}"`,
       '',
-      `argumentgym.app`,
+      window.location.origin,
     ].join('\n');
 
     navigator.clipboard.writeText(text).then(() => {

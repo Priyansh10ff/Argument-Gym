@@ -2,8 +2,9 @@ import React, { useState } from 'react';
 import styles from './HvHLobby.module.css';
 import { useMutation, useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
-import { useAuth } from '../lib/auth';
 import InviteLink from './InviteLink';
+
+const cleanError = (e) => (e?.data || e?.message || '').replace(/^.*Uncaught Error:\s*/s, '').split('\n')[0];
 
 export default function HvHLobby({ onEnterRoom, onBack }) {
   const [tab, setTab]           = useState('create');
@@ -14,7 +15,6 @@ export default function HvHLobby({ onEnterRoom, onBack }) {
   const [loading, setLoading]   = useState(false);
   const [error, setError]       = useState('');
 
-  const auth = useAuth();
   const createRoom = useMutation(api.rooms.createRoom);
   const joinRoom = useMutation(api.rooms.joinRoom);
   const foundRoom = useQuery(
@@ -26,14 +26,9 @@ export default function HvHLobby({ onEnterRoom, onBack }) {
     if (!topic.trim()) return;
     setLoading(true); setError('');
     try {
-      const result = await createRoom({
-        topic: topic.trim(),
-        hostId: auth.getPlayerId(),
-        hostName: auth.getPlayerName(),
-        isPublic,
-      });
+      const result = await createRoom({ topic: topic.trim(), isPublic });
       setCreated(result);
-    } catch (e) { setError('Failed to create room.'); }
+    } catch (e) { setError(e?.data || e?.message || 'Failed to create room.'); }
     setLoading(false);
   };
 
@@ -42,31 +37,17 @@ export default function HvHLobby({ onEnterRoom, onBack }) {
     if (!rid) return;
     setLoading(true); setError('');
     try {
-      const room = await joinRoom({
-        roomCode: rid,
-        playerId: auth.getPlayerId(),
-        playerName: auth.getPlayerName(),
-      });
-      onEnterRoom({
-        roomId: room._id,
-        roomCode: rid,
-        userId: auth.getPlayerId(),
-        name: auth.getPlayerName(),
-      });
+      const room = await joinRoom({ roomCode: rid });
+      onEnterRoom({ roomId: room._id, roomCode: rid });
     } catch (e) {
-      setError(e.message || 'Room not found or full.');
+      setError(cleanError(e) || 'Room not found or full.');
     }
     setLoading(false);
   };
 
   const enter = () => {
     if (created) {
-      onEnterRoom({
-        roomId: created.roomId,
-        roomCode: created.roomCode,
-        userId: auth.getPlayerId(),
-        name: auth.getPlayerName(),
-      });
+      onEnterRoom({ roomId: created.roomId, roomCode: created.roomCode });
     }
   };
 

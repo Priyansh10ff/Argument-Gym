@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import styles from './Sparring.module.css';
 import HealthBar from './HealthBar';
 import { SCORE_LABELS, AI_LABEL } from '../hooks/useGym';
+import { cleanStreamingText } from '../lib/api';
 
 function ScoreBar({ label, value, color }) {
   const [pulse, setPulse] = React.useState(false);
@@ -34,6 +35,7 @@ export default function Sparring({
 }) {
   const [isListening, setIsListening] = useState(false);
   const [ttsEnabled, setTtsEnabled] = useState(false);
+  const [sttError, setSttError] = useState('');
   const bottomRef = useRef(null);
   const inputRef  = useRef(null);
   const labels    = SCORE_LABELS[mode] || SCORE_LABELS.standard;
@@ -48,7 +50,8 @@ export default function Sparring({
   // Speech Recognition (STT)
   const toggleSpeech = () => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) return alert('Speech recognition not supported in this browser');
+    if (!SpeechRecognition) { setSttError('Speech recognition is not supported in this browser.'); return; }
+    setSttError('');
     
     const recognition = new SpeechRecognition();
     recognition.lang = 'en-US';
@@ -150,7 +153,7 @@ export default function Sparring({
                 <p className={styles.bubbleText}>{r.userArg}</p>
               </div>
 
-              {r.scores?.roundFeedback && (
+              {r.scores && (
                 <div className={styles.roundMicro}>
                   <span className={styles.microScores}>
                     L:{r.scores.logic} · E:{r.scores.evidence} · O:{r.scores.originality}
@@ -160,7 +163,7 @@ export default function Sparring({
                       CLAIM {r.claimHits.map((h,j) => h ? j+1 : null).filter(Boolean).join(',')} HIT
                     </span>
                   )}
-                  <span className={styles.microFeedback}>{r.scores.roundFeedback}</span>
+                  {r.scores.roundFeedback && <span className={styles.microFeedback}>{r.scores.roundFeedback}</span>}
                 </div>
               )}
 
@@ -175,6 +178,10 @@ export default function Sparring({
                 </div>
               )}
 
+              {!r.scores && r.round > 0 && (
+                <div className={styles.roundMicro}><span className={styles.microFeedback}>Scores unavailable for this round (model skipped them).</span></div>
+              )}
+
               <div className={`${styles.bubble} ${styles.aiBubble}`}>
                 <div className={`${styles.bubbleLabel} ${styles.aiLabel}`}>{aiLabel}</div>
                 <p className={styles.bubbleText}>{r.aiArg}</p>
@@ -186,7 +193,7 @@ export default function Sparring({
             <div className={`${styles.bubble} ${styles.aiBubble}`}>
               <div className={`${styles.bubbleLabel} ${styles.aiLabel}`}>{aiLabel}</div>
               <p className={styles.bubbleText}>
-                {streamingText.replace(/\|\|\|[A-Z_]+\|\|\|[\s\S]*?\|\|\|END\|\|\|/g, '').replace(/^COUNSEL:\s*/i, '').trim()}
+                {cleanStreamingText(streamingText)}
                 <span className={styles.streamCursor}>▊</span>
               </p>
             </div>
@@ -206,6 +213,7 @@ export default function Sparring({
           )}
 
           {error && <div className={styles.error}>{error}</div>}
+          {sttError && <div className={styles.error}>{sttError}</div>}
           <div ref={bottomRef} />
         </div>
 

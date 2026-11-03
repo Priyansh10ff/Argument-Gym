@@ -1,6 +1,6 @@
 {
   "name": "argument-gym",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "private": true,
   "scripts": {
     "install:all": "cd frontend && npm install",
@@ -8,11 +8,5 @@
     "dev:convex": "cd frontend && npx convex dev",
     "build": "cd frontend && npm run build",
     "start": "cd frontend && npm run preview"
-  },
-  "dependencies": {
-    "convex": "^1.38.0"
-  },
-  "overrides": {
-    "cookie": "^0.7.0"
   }
 }

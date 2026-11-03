@@ -24,7 +24,7 @@
 
 Most AI tools are built to agree with you. **Argument Gym** is built to challenge you. 
 
-Whether you're preparing for a critical debate, training for sales objections, or practicing courtroom cross-examinations, Argument Gym forces you to articulate your points clearly and defends against them relentlessly. It's the only platform that scores your logic in real-time and adapts its difficulty as you get stronger.
+Whether you're preparing for a critical debate, training for sales objections, or practicing courtroom cross-examinations, Argument Gym forces you to articulate your points clearly and defends against them relentlessly. It scores your logic in real time and adapts to your recurring weaknesses as you get stronger.
 
 ---
 
@@ -62,38 +62,44 @@ Whether you're preparing for a critical debate, training for sales objections, o
 
 - **Frontend:** React 18, Vite, CSS Modules (Custom Design System)
 - **Backend:** [Convex](https://convex.dev) (Real-time Database, Functions, Cron)
-- **AI Intelligence:** OpenRouter (Claude/Llama) with custom streaming prompts.
-- **Auth:** Convex Auth (Guest Sessions & Google OAuth).
+- **AI Intelligence:** OpenRouter (DeepSeek, Claude, GPT-4o, Gemini, Llama) or Anthropic directly, streamed.
+- **Auth:** Convex Auth (anonymous sessions, Google OAuth with account merge).
 - **Voice:** Web Speech API (STT/TTS).
 
 ---
 
 ## 🚀 Setup
 
-### 1. Clone the repository
+### 1. Clone and install
 ```bash
 git clone https://github.com/Priyansh10ff/Argument-Gym.git
 cd argument-gym
+npm run install:all
 ```
 
-### 2. Install Dependencies
+### 2. Start Convex (creates the deployment and writes `frontend/.env.local`)
 ```bash
-npm install
-cd frontend && npm install
+npm run dev:convex
 ```
 
-### 3. Environment Setup
-Create a `.env.local` in the `frontend` directory:
-```env
-VITE_CONVEX_URL=your_convex_url
-PRIMARY_LLM_API_KEY=your_openrouter_key
-```
-
-### 4. Run Locally
+### 3. Backend environment (Convex dashboard or CLI, run from `frontend/`)
 ```bash
-# In the root directory
+npx convex env set PRIMARY_LLM_API_KEY sk-or-...          # OpenRouter
+npx convex env set ANTHROPIC_API_KEY sk-ant-...           # optional: Claude direct
+npx convex env set SITE_URL http://localhost:5173
+npx convex env set AUTH_GOOGLE_ID ...                     # optional: Google sign-in
+npx convex env set AUTH_GOOGLE_SECRET ...
+npx @convex-dev/auth                                      # sets JWT_PRIVATE_KEY / JWKS
+```
+See `.env.example` for the full list.
+
+### 4. Run the frontend
+```bash
 npm run dev
 ```
+
+Everyone gets an anonymous account automatically; signing in with Google
+merges that account's rating and history into the Google account.
 
 ---
 

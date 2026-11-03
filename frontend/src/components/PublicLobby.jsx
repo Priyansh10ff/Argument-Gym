@@ -2,12 +2,10 @@ import React, { useState } from 'react';
 import styles from './PublicLobby.module.css';
 import { useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
-import { useAuth } from '../lib/auth';
 
 export default function PublicLobby({ onJoinRoom, onSpectate, onBack }) {
   const [filter, setFilter] = useState('all');
   const rooms = useQuery(api.rooms.getPublicLobby) || [];
-  const auth = useAuth();
 
   const filtered = filter === 'all'
     ? rooms
@@ -81,12 +79,7 @@ export default function PublicLobby({ onJoinRoom, onSpectate, onBack }) {
                 {room.status === 'waiting' && (
                   <button
                     className={styles.joinBtn}
-                    onClick={() => onJoinRoom({
-                      roomCode: room.roomCode,
-                      roomId: room._id,
-                      userId: auth.getPlayerId(),
-                      name: auth.getPlayerName(),
-                    })}
+                    onClick={() => onJoinRoom({ roomCode: room.roomCode, roomId: room._id })}
                   >
                     JOIN →
                   </button>
