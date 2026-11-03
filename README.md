@@ -62,7 +62,7 @@ Whether you're preparing for a critical debate, training for sales objections, o
 
 - **Frontend:** React 18, Vite, CSS Modules (Custom Design System)
 - **Backend:** [Convex](https://convex.dev) (Real-time Database, Functions, Cron)
-- **AI Intelligence:** OpenRouter (DeepSeek, Claude, GPT-4o, Gemini, Llama) or Anthropic directly, streamed.
+- **AI Intelligence:** Claude (Anthropic), OpenAI, a local OpenAI-compatible server, or OpenRouter — selected by environment variable, streamed.
 - **Auth:** Convex Auth (anonymous sessions, Google OAuth with account merge).
 - **Voice:** Web Speech API (STT/TTS).
 
@@ -84,8 +84,8 @@ npm run dev:convex
 
 ### 3. Backend environment (Convex dashboard or CLI, run from `frontend/`)
 ```bash
-npx convex env set PRIMARY_LLM_API_KEY sk-or-...          # OpenRouter
-npx convex env set ANTHROPIC_API_KEY sk-ant-...           # optional: Claude direct
+npx convex env set ANTHROPIC_API_KEY sk-ant-...           # Claude (default model claude-opus-5-5)
+# or OPENAI_API_KEY / LOCAL_LLM_BASE_URL / PRIMARY_LLM_API_KEY — see .env.example
 npx convex env set SITE_URL http://localhost:5173
 npx convex env set AUTH_GOOGLE_ID ...                     # optional: Google sign-in
 npx convex env set AUTH_GOOGLE_SECRET ...

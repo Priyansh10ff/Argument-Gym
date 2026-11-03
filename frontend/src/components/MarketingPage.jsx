@@ -182,12 +182,12 @@ export default function MarketingPage({ onEnter }) {
               <p className={styles.sectionLabel}>OPEN SOURCE</p>
               <h2 className={styles.ossTitle}>Self-host it.<br />Own your data.</h2>
               <p className={styles.ossSub}>
-                MIT licensed. Bring your own API key — OpenRouter, Anthropic, or any
-                OpenAI-compatible endpoint — and run it on your own Convex project.
+                MIT licensed. Bring your own key — Anthropic, OpenAI, a local OpenAI-compatible
+                server, or OpenRouter — and run it on your own Convex project.
               </p>
               <div className={styles.ossPoints}>
                 <div className={styles.ossPoint}><span>—</span> React 18 · Vite · Convex (realtime DB, functions, cron)</div>
-                <div className={styles.ossPoint}><span>—</span> Any OpenAI-compatible model via OpenRouter, or Claude directly</div>
+                <div className={styles.ossPoint}><span>—</span> Claude, OpenAI, a local model, or OpenRouter — picked by env var</div>
                 <div className={styles.ossPoint}><span>—</span> Deploy the frontend anywhere static; Convex hosts the backend</div>
                 <div className={styles.ossPoint}><span>—</span> MIT licence — fork, modify, distribute</div>
               </div>

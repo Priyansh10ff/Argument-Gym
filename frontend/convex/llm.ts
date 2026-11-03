@@ -27,12 +27,11 @@ const debateArgs = {
   mode: v.string(),
   scenario: v.optional(v.string()),
   persona: v.optional(v.string()),
-  model: v.optional(v.string()),
 };
 
 type DebateArgs = {
   topic: string; stance: string; difficulty: string; mode: string;
-  scenario?: string; persona?: string; model?: string;
+  scenario?: string; persona?: string;
 };
 
 async function systemPromptFor(ctx: any, args: DebateArgs, claims: string[]) {
@@ -55,6 +54,7 @@ async function systemPromptFor(ctx: any, args: DebateArgs, claims: string[]) {
 
 function wrapLLMError(e: any): never {
   const msg = String(e?.message || e);
+  if (/No LLM configured|is not set/.test(msg)) throw new Error(msg);
   if (/401|invalid.*key|api.?key/i.test(msg)) throw new Error("LLM API key missing or invalid. Check Convex environment variables.");
   if (/429/.test(msg)) throw new Error("The model is rate limited right now. Wait a moment and try again.");
   throw new Error(`AI request failed: ${msg.slice(0, 200)}`);
@@ -73,8 +73,7 @@ export const extractClaims = action({
           role: "user",
           content: `ACTION: EXTRACT_CLAIMS\nTopic: ${sanitizeText(args.topic, 200)}\nStance: ${args.stance}\nStatement: ${sanitizeText(args.statement, 3000)}`,
         }],
-        600,
-        args.model
+        600
       );
     } catch (e) { wrapLLMError(e); }
 
@@ -101,7 +100,7 @@ export const argue = action({
     const messages = sanitizeMessages(args.messages);
     let raw = "";
     try {
-      raw = await completeText(sys, messages, 900, args.model);
+      raw = await completeText(sys, messages, 900);
     } catch (e) { wrapLLMError(e); }
     const out = parseArgueOutput(raw, args.mode, args.claims.length);
     if (!out.argument) throw new Error("The model returned an empty reply. Try again.");
@@ -128,7 +127,7 @@ export const getVerdict = action({
     ];
     let raw = "";
     try {
-      raw = await completeText(sys, messages, 1200, args.model);
+      raw = await completeText(sys, messages, 1200);
     } catch (e) { wrapLLMError(e); }
 
     const verdict = parseVerdict(raw);

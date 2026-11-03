@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import styles from './Landing.module.css';
-import { MODES, AI_MODELS } from '../hooks/useGym';
+import { MODES } from '../hooks/useGym';
 import { useAuth } from '../lib/auth';
 import { useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
@@ -35,7 +35,6 @@ export default function Landing({ onStart, resumable, onResume, onDiscardResume 
   const [stance,   setStance]  = useState('for');
   const [diff,     setDiff]    = useState('rigorous');
   const [mode,     setMode]    = useState('standard');
-  const [model,    setModel]   = useState('auto');
   const [scenario, setScen]    = useState('');
   const [persona,  setPersona] = useState('skeptical_cfo');
   const [showAdv,  setShowAdv] = useState(false);
@@ -57,7 +56,7 @@ export default function Landing({ onStart, resumable, onResume, onDiscardResume 
   const go = (t) => {
     const ft = (t || topic).trim();
     if (!ft) return;
-    onStart({ topic: ft, stance, difficulty: diff, mode, model, scenario, persona });
+    onStart({ topic: ft, stance, difficulty: diff, mode, scenario, persona });
   };
 
   return (
@@ -196,36 +195,20 @@ export default function Landing({ onStart, resumable, onResume, onDiscardResume 
             </div>
           </div>
 
-          {/* Advanced options toggle */}
+          {/* Advanced options toggle — only Sales/Court have extra options */}
+          {mode !== 'standard' && (
           <button className={styles.advToggle} onClick={() => setShowAdv(v => !v)}>
             {showAdv ? '▲' : '▼'} ADVANCED OPTIONS
-            {showAdv ? '' : ' — Model, Scenario, Persona'}
+            {showAdv ? '' : (mode === 'sales' ? ' — Pitch context, Persona' : ' — Case file')}
           </button>
+          )}
 
-          {showAdv && (
+          {showAdv && mode !== 'standard' && (
             <>
-              {/* AI Model Picker */}
-              <label className={styles.fieldLabel} style={{ marginTop: '1rem' }}>AI MODEL</label>
-              <div className={styles.modelGrid}>
-                {AI_MODELS.map(m => (
-                  <button
-                    key={m.id}
-                    className={`${styles.modelBtn} ${model === m.id ? styles.modelBtnActive : ''}`}
-                    onClick={() => setModel(m.id)}
-                    title={m.desc}
-                  >
-                    <span className={styles.modelName}>{m.name}</span>
-                    <span className={styles.modelBadge}>{m.badge}</span>
-                    {m.id === 'auto' && <span className={styles.freeTag}>FREE</span>}
-                  </button>
-                ))}
-              </div>
-              <p className={styles.modelDesc}>{AI_MODELS.find(m => m.id === model)?.desc}</p>
-
               {/* Scenario — Sales / Court only */}
               {(mode === 'sales' || mode === 'courtroom') && (
                 <>
-                  <label className={styles.fieldLabel} style={{ marginTop: '1rem' }}>
+                  <label className={styles.fieldLabel}>
                     {mode === 'sales' ? 'PITCH CONTEXT (OPTIONAL)' : 'CASE FILE (OPTIONAL)'}
                   </label>
                   <textarea

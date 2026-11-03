@@ -53,7 +53,7 @@ http.route({
 
     let stream: Awaited<ReturnType<typeof streamText>>;
     try {
-      stream = await streamText(sys, messages, 900, body.model);
+      stream = await streamText(sys, messages, 900);
     } catch (e: any) {
       const msg = String(e?.message || e);
       const status = /429/.test(msg) ? 429 : /401/.test(msg) ? 502 : 502;

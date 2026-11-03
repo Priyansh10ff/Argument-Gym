@@ -1,53 +1,77 @@
 // ─── Shared LLM client — single source of truth for models, keys, parsing ───
 import OpenAI from "openai";
 
-export type ModelKey = "auto" | "claude" | "gpt4" | "gemini" | "llama";
+// Provider is chosen from the Convex environment, never by the client.
+//   LLM_PROVIDER = anthropic | openai | local | openrouter   (optional; auto-detected from keys)
+//   ANTHROPIC_API_KEY, ANTHROPIC_MODEL   (default claude-opus-5-5)
+//   OPENAI_API_KEY,    OPENAI_MODEL      (default gpt-4o)
+//   LOCAL_LLM_BASE_URL, LOCAL_LLM_MODEL, LOCAL_LLM_API_KEY   (any OpenAI-compatible server: Ollama, LM Studio, vLLM)
+//   PRIMARY_LLM_API_KEY, PRIMARY_LLM_BASE_URL, PRIMARY_LLM_MODEL   (OpenRouter or similar)
+export type Provider = "anthropic" | "openai" | "local" | "openrouter";
 
-// OpenRouter slugs. "claude" is routed to Anthropic directly when
-// ANTHROPIC_API_KEY is set (see getClient).
-export const MODELS: Record<ModelKey, string> = {
-  auto: "deepseek/deepseek-v4-flash",
-  claude: "anthropic/claude-sonnet-4.5",
-  gpt4: "openai/gpt-4o",
-  gemini: "google/gemini-2.5-flash",
-  llama: "meta-llama/llama-3.3-70b-instruct",
+const DEFAULTS: Record<Provider, { baseURL: string; model: string }> = {
+  anthropic:  { baseURL: "https://api.anthropic.com/v1/", model: "claude-opus-5-5" },
+  openai:     { baseURL: "https://api.openai.com/v1",     model: "gpt-4o" },
+  local:      { baseURL: "http://localhost:11434/v1",     model: "llama3.1" },
+  openrouter: { baseURL: "https://openrouter.ai/api/v1",  model: "anthropic/claude-sonnet-4.5" },
 };
 
-const ANTHROPIC_DIRECT_MODEL = process.env.ANTHROPIC_MODEL || "claude-sonnet-4-5";
-
-export function resolveModelKey(key?: string): ModelKey {
-  return key && key in MODELS ? (key as ModelKey) : "auto";
+export function detectProvider(): Provider {
+  const explicit = (process.env.LLM_PROVIDER || "").toLowerCase();
+  if (explicit in DEFAULTS) return explicit as Provider;
+  if (process.env.ANTHROPIC_API_KEY) return "anthropic";
+  if (process.env.OPENAI_API_KEY) return "openai";
+  if (process.env.LOCAL_LLM_BASE_URL) return "local";
+  if (process.env.PRIMARY_LLM_API_KEY) return "openrouter";
+  throw new Error(
+    "No LLM configured. Set ANTHROPIC_API_KEY, OPENAI_API_KEY, LOCAL_LLM_BASE_URL or PRIMARY_LLM_API_KEY with `npx convex env set`."
+  );
 }
 
-export function getClient(modelKey?: string): { client: OpenAI; model: string; provider: string } {
-  const key = resolveModelKey(modelKey);
+export function getClient(): { client: OpenAI; model: string; provider: Provider } {
+  const provider = detectProvider();
+  const d = DEFAULTS[provider];
+  const env = process.env;
 
-  if (key === "claude" && process.env.ANTHROPIC_API_KEY) {
-    return {
-      provider: "anthropic",
-      model: ANTHROPIC_DIRECT_MODEL,
-      client: new OpenAI({
-        baseURL: "https://api.anthropic.com/v1/",
-        apiKey: process.env.ANTHROPIC_API_KEY,
-      }),
-    };
+  switch (provider) {
+    case "anthropic":
+      if (!env.ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY is not set");
+      return {
+        provider,
+        model: env.ANTHROPIC_MODEL || d.model,
+        // Anthropic's OpenAI-compatible endpoint
+        client: new OpenAI({ baseURL: d.baseURL, apiKey: env.ANTHROPIC_API_KEY }),
+      };
+    case "openai":
+      if (!env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY is not set");
+      return {
+        provider,
+        model: env.OPENAI_MODEL || d.model,
+        client: new OpenAI({ baseURL: env.OPENAI_BASE_URL || d.baseURL, apiKey: env.OPENAI_API_KEY }),
+      };
+    case "local":
+      // NOTE: Convex functions run in Convex's cloud, so a local server must be
+      // reachable from the internet (tunnel) or you must run `npx convex dev --local`.
+      return {
+        provider,
+        model: env.LOCAL_LLM_MODEL || d.model,
+        client: new OpenAI({ baseURL: env.LOCAL_LLM_BASE_URL || d.baseURL, apiKey: env.LOCAL_LLM_API_KEY || "local" }),
+      };
+    case "openrouter":
+      if (!env.PRIMARY_LLM_API_KEY) throw new Error("PRIMARY_LLM_API_KEY is not set");
+      return {
+        provider,
+        model: env.PRIMARY_LLM_MODEL || d.model,
+        client: new OpenAI({
+          baseURL: env.PRIMARY_LLM_BASE_URL || d.baseURL,
+          apiKey: env.PRIMARY_LLM_API_KEY,
+          defaultHeaders: {
+            "HTTP-Referer": env.SITE_URL || "https://github.com/Priyansh10ff/Argument-Gym",
+            "X-Title": "Argument Gym",
+          },
+        }),
+      };
   }
-
-  if (!process.env.PRIMARY_LLM_API_KEY) {
-    throw new Error("PRIMARY_LLM_API_KEY is not set (npx convex env set PRIMARY_LLM_API_KEY ...)");
-  }
-  return {
-    provider: "openrouter",
-    model: MODELS[key],
-    client: new OpenAI({
-      baseURL: process.env.PRIMARY_LLM_BASE_URL || "https://openrouter.ai/api/v1",
-      apiKey: process.env.PRIMARY_LLM_API_KEY,
-      defaultHeaders: {
-        "HTTP-Referer": process.env.SITE_URL || "https://github.com/Priyansh10ff/Argument-Gym",
-        "X-Title": "Argument Gym",
-      },
-    }),
-  };
 }
 
 export type ChatMessage = { role: "user" | "assistant"; content: string };
@@ -55,10 +79,9 @@ export type ChatMessage = { role: "user" | "assistant"; content: string };
 export async function completeText(
   systemPrompt: string,
   messages: ChatMessage[],
-  maxTokens = 700,
-  modelKey?: string
+  maxTokens = 700
 ): Promise<string> {
-  const { client, model } = getClient(modelKey);
+  const { client, model } = getClient();
   const res = await client.chat.completions.create({
     model,
     max_tokens: maxTokens,
@@ -70,10 +93,9 @@ export async function completeText(
 export async function streamText(
   systemPrompt: string,
   messages: ChatMessage[],
-  maxTokens = 900,
-  modelKey?: string
+  maxTokens = 900
 ) {
-  const { client, model } = getClient(modelKey);
+  const { client, model } = getClient();
   return client.chat.completions.create({
     model,
     max_tokens: maxTokens,

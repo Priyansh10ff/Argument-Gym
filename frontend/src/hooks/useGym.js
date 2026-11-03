@@ -34,14 +34,6 @@ export const AI_LABEL = {
   sales:     'BUYER',
 };
 
-export const AI_MODELS = [
-  { id: 'auto',   name: 'Auto (Free)',    badge: 'DEEPSEEK', desc: 'DeepSeek V4 Flash — free tier. Fast and capable.' },
-  { id: 'claude', name: 'Claude Sonnet', badge: 'ANTHROPIC',  desc: 'Best structured reasoning. Recommended for Court & Sales Gym.' },
-  { id: 'gpt4',   name: 'GPT-4o',        badge: 'OPENAI',     desc: 'Strong all-round performance. Reliable structured output.' },
-  { id: 'gemini', name: 'Gemini Flash',  badge: 'GOOGLE',     desc: 'Fast with a large context window.' },
-  { id: 'llama',  name: 'Llama 3.3 70B', badge: 'META',       desc: 'Open-weights model via OpenRouter.' },
-];
-
 const MAX_CLAIM_HP = 3;
 const MAX_ROUNDS = 5;
 const RESUME_KEY = 'arg_gym_session_v2';
@@ -64,7 +56,6 @@ function loadSaved() {
 export function useGym() {
   const [phase, setPhase]               = useState(PHASES.LANDING);
   const [mode, setMode]                 = useState('standard');
-  const [model, setModel]               = useState('auto');
   const [topic, setTopic]               = useState('');
   const [stance, setStance]             = useState('for');
   const [difficulty, setDifficulty]     = useState('rigorous');
@@ -100,7 +91,7 @@ export function useGym() {
     if (phase === PHASES.SPARRING && rounds.length > 0) {
       try {
         localStorage.setItem(RESUME_KEY, JSON.stringify({
-          phase, mode, model, topic, stance, difficulty, scenario, persona, statement,
+          phase, mode, topic, stance, difficulty, scenario, persona, statement,
           claims, claimSummary, claimsHp, messages, rounds, currentRound, sideSwitch, runningScores,
           savedAt: Date.now(),
         }));
@@ -113,7 +104,7 @@ export function useGym() {
   const resume = useCallback(() => {
     const s = resumable;
     if (!s) return;
-    setMode(s.mode); setModel(s.model); setTopic(s.topic); setStance(s.stance); setDifficulty(s.difficulty);
+    setMode(s.mode); setTopic(s.topic); setStance(s.stance); setDifficulty(s.difficulty);
     setScenario(s.scenario || ''); setPersona(s.persona || 'skeptical_cfo'); setStatement(s.statement || '');
     setClaims(s.claims); setClaimSummary(s.claimSummary || ''); setClaimsHp(s.claimsHp);
     setMessages(s.messages); setRounds(s.rounds); setCurrentRound(s.currentRound);
@@ -139,7 +130,7 @@ export function useGym() {
     const body = {
       messages: msgs,
       topic: opts.topic, stance: opts.stance, difficulty: opts.difficulty,
-      claims: opts.claims, mode: opts.mode, scenario: opts.scenario, persona: opts.persona, model,
+      claims: opts.claims, mode: opts.mode, scenario: opts.scenario, persona: opts.persona,
     };
     setStreamingText('');
     try {
@@ -166,7 +157,7 @@ export function useGym() {
         throw new Error(fallbackErr?.message || err?.message || 'AI failed to respond.');
       }
     }
-  }, [model, auth.token, argueAction]);
+  }, [auth.token, argueAction]);
 
   const applyTurn = (prevRounds, prevHp, roundNum, userArg, data) => {
     const round = {
@@ -189,7 +180,7 @@ export function useGym() {
     try {
       const data = await getVerdictAction({
         messages: finalMsgs, topic, stance: currentStance || stance, difficulty,
-        claims, sideSwitch, mode, scenario, persona, model,
+        claims, sideSwitch, mode, scenario, persona,
       });
       setVerdict(data);
       setEloResult(data.eloResult || null);
@@ -198,7 +189,7 @@ export function useGym() {
       setError(e.message || 'Failed to generate verdict.');
       setPhase(PHASES.SPARRING);
     }
-  }, [topic, stance, difficulty, claims, sideSwitch, mode, scenario, persona, model, getVerdictAction]);
+  }, [topic, stance, difficulty, claims, sideSwitch, mode, scenario, persona, getVerdictAction]);
 
   const startDebate = useCallback((selectedTopic) => {
     setTopic(selectedTopic || topic);
@@ -211,7 +202,7 @@ export function useGym() {
     setPhase(PHASES.EXTRACTING);
     setError('');
     try {
-      const data = await extractClaimsAction({ statement, topic, stance, difficulty, mode, scenario, persona, model });
+      const data = await extractClaimsAction({ statement, topic, stance, difficulty, mode, scenario, persona });
       setClaims(data.claims);
       setClaimSummary(data.summary);
       setClaimsHp(hpFor(data.claims));
@@ -220,7 +211,7 @@ export function useGym() {
       setError(e.message || 'Failed to process your argument.');
       setPhase(PHASES.STATEMENT);
     }
-  }, [statement, topic, stance, difficulty, mode, scenario, persona, model, extractClaimsAction]);
+  }, [statement, topic, stance, difficulty, mode, scenario, persona, extractClaimsAction]);
 
   const confirmClaims = useCallback(async () => {
     setPhase(PHASES.SPARRING);
@@ -304,7 +295,7 @@ export function useGym() {
 
   const reset = useCallback(() => {
     setPhase(PHASES.LANDING);
-    setMode('standard'); setModel('auto'); setTopic(''); setStance('for'); setDifficulty('rigorous');
+    setMode('standard'); setTopic(''); setStance('for'); setDifficulty('rigorous');
     setScenario(''); setPersona('skeptical_cfo');
     setStatement(''); setClaims([]); setClaimSummary(''); setClaimsHp([]);
     setMessages([]); setRounds([]); setCurrentRound(0);
@@ -317,7 +308,7 @@ export function useGym() {
   }, []);
 
   return {
-    phase, mode, setMode, model, setModel, topic, setTopic, stance, setStance,
+    phase, mode, setMode, topic, setTopic, stance, setStance,
     difficulty, setDifficulty, scenario, setScenario, persona, setPersona,
     statement, setStatement, claims, claimSummary, claimsHp, MAX_CLAIM_HP,
     messages, rounds, currentRound, userInput, setUserInput,

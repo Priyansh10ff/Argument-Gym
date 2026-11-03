@@ -154,7 +154,6 @@ export default function App() {
     if (opts.mode === 'lobby')   { setLobbyMode(true);  return; }
     if (opts.mode === 'profile') { setProfileMode(true); return; }
     gym.setMode(opts.mode || 'standard');
-    gym.setModel(opts.model || 'auto');
     gym.setDifficulty(opts.difficulty || 'rigorous');
     gym.setStance(opts.stance || 'for');
     gym.setScenario(opts.scenario || '');
