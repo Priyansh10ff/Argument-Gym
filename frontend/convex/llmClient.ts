@@ -4,14 +4,14 @@ import OpenAI from "openai";
 // Provider is chosen from the Convex environment, never by the client.
 //   LLM_PROVIDER = anthropic | openai | local | openrouter   (optional; auto-detected from keys)
 //   ANTHROPIC_API_KEY, ANTHROPIC_MODEL   (default claude-opus-5-5)
-//   OPENAI_API_KEY,    OPENAI_MODEL      (default gpt-4o)
+//   OPENAI_API_KEY,    OPENAI_MODEL      (default gpt-6-luna)
 //   LOCAL_LLM_BASE_URL, LOCAL_LLM_MODEL, LOCAL_LLM_API_KEY   (any OpenAI-compatible server: Ollama, LM Studio, vLLM)
 //   PRIMARY_LLM_API_KEY, PRIMARY_LLM_BASE_URL, PRIMARY_LLM_MODEL   (OpenRouter or similar)
 export type Provider = "anthropic" | "openai" | "local" | "openrouter";
 
 const DEFAULTS: Record<Provider, { baseURL: string; model: string }> = {
   anthropic:  { baseURL: "https://api.anthropic.com/v1/", model: "claude-opus-5-5" },
-  openai:     { baseURL: "https://api.openai.com/v1",     model: "gpt-4o" },
+  openai:     { baseURL: "https://api.openai.com/v1",     model: "gpt-6-luna" },
   local:      { baseURL: "http://localhost:11434/v1",     model: "llama3.1" },
   openrouter: { baseURL: "https://openrouter.ai/api/v1",  model: "anthropic/claude-sonnet-4.5" },
 };
@@ -74,6 +74,15 @@ export function getClient(): { client: OpenAI; model: string; provider: Provider
   }
 }
 
+// gpt-6-luna rejects max_tokens, and by default spends the token limit on reasoning.
+// Other providers' OpenAI-compatible servers still expect max_tokens.
+// Cast: openai v4's types predate reasoning_effort "none".
+function limits(model: string, maxTokens: number): { max_tokens?: number } {
+  return model.startsWith("gpt-6-luna")
+    ? ({ max_completion_tokens: maxTokens, reasoning_effort: "none" } as {})
+    : { max_tokens: maxTokens };
+}
+
 export type ChatMessage = { role: "user" | "assistant"; content: string };
 
 export async function completeText(
@@ -84,7 +93,7 @@ export async function completeText(
   const { client, model } = getClient();
   const res = await client.chat.completions.create({
     model,
-    max_tokens: maxTokens,
+    ...limits(model, maxTokens),
     messages: [{ role: "system", content: systemPrompt }, ...messages],
   });
   return res.choices[0]?.message?.content || "";
@@ -98,7 +107,7 @@ export async function streamText(
   const { client, model } = getClient();
   return client.chat.completions.create({
     model,
-    max_tokens: maxTokens,
+    ...limits(model, maxTokens),
     stream: true,
     messages: [{ role: "system", content: systemPrompt }, ...messages],
   });
